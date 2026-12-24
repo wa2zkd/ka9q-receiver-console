@@ -1,6 +1,6 @@
 # KA9Q Receiver Console
 
-A browser receiver and mixer with 16 manual tuners and full-size channel banks for radiod groups. It runs on the same Linux machine as radiod, connects to radiod's existing control group for manual tuning, and subscribes to its existing RTP multicast groups for passive listening.
+A browser receiver and stereo mixer for ka9q-radio. The channel bank follows the selected radiod source and displays every channel in that group. The console runs on the same Linux host as radiod and uses its existing control and audio multicast groups.
 
 ## Use it
 
