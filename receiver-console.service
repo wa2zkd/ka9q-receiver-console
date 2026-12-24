@@ -1,5 +1,5 @@
 [Unit]
-Description=KA9Q 16-channel receiver console
+Description=KA9Q Receiver Console
 After=network-online.target
 
 [Service]
