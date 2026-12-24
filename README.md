@@ -1,0 +1,53 @@
+# KA9Q Receiver Console
+
+A browser receiver and mixer with 16 manual tuners and full-size channel banks for radiod groups. It runs on the same Linux machine as radiod, connects to radiod's existing control group for manual tuning, and subscribes to its existing RTP multicast groups for passive listening.
+
+## Use it
+
+Open `http://localhost:8089` on the receiver or use its LAN address after enabling LAN access. In **Source**, choose **Manual tuners** to set any channel's frequency in kHz and select USB, LSB, AM, SAM, CW-U, CW-L, or NFM. Press **Tune** for each channel you want. Tune requests are confirmed by radiod. The initial frequencies are editable examples.
+
+Choose a named **Source** to see and listen to every channel in that radiod group. Each channel appears as a compact row. The console remembers your source in the browser and opens **MONITOR** by default when available.
+
+In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
+
+Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**, and **Pan** are per slot. Master volume controls the whole stereo mix. **Release** immediately removes a manual tuner from the mix and lets the short radio lease expire. Frequency and mode presets are saved on the receiver. Playback settings are saved in each browser.
+
+Open **SQ / NB** on any channel. AM, SAM, USB, and LSB have independent HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for browser squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR in the console, so their browser gate passes audio through. CW bypasses these voice processors. Both SQ and NB start off.
+
+## Add a group
+
+Set `radiod_config` to the active radiod configuration file. The example uses `/etc/radio/radiod@rx888-web.conf`. The console reads named sections that contain frequencies and publish signed 16-bit PCM at 12, 24, or 48 ksps. It checks for changes while the browser is open. When your new radiod section is running, choose it in **Source**. Use a distinct multicast group name, specify the mode and sample rate, and provide a `freq` list. A group with TTL 0 works on this same host.
+
+To point to a compatible group defined elsewhere, add an entry to `groups` in `~/.local/share/ka9q-receiver-console/config.json` and restart the console service. Supply the stream's actual SSRC if it differs from its rounded frequency in kHz.
+
+```json
+{
+  "name": "My group",
+  "multicast": "my-group.local",
+  "mode": "usb",
+  "rate": 12000,
+  "encoding": "s16be",
+  "channels": 1,
+  "streams": [{"hz": 8912000, "ssrc": 8912}]
+}
+```
+
+Addresses belong to groups set up on this receiver. Set `interface` to the appropriate IPv4 interface address for multicast originating outside the local loopback interface.
+
+## Install and troubleshoot
+
+The service uses Python 3.9 or newer, systemd, and [ka9q-radio](https://github.com/ka9q/ka9q-radio)'s `tune` executable. Run `sh ./install-user.sh` as your normal Linux user. This puts `config.json` in `~/.local/share/ka9q-receiver-console/` and preserves any existing settings.
+
+Set `radio` to your radiod status group and `tune` to the path of the executable. To enable LAN access, set `bind` to `0.0.0.0` and add your actual `HOST:PORT` to `allowed_hosts`, for example `radio.example:8089`. Keep the HTTP console on a trusted LAN. Frequency tuning is shared across browsers. Restart the console after editing its settings.
+
+```sh
+systemctl --user restart ka9q-receiver-console
+systemctl --user status ka9q-receiver-console --no-pager
+journalctl --user -u ka9q-receiver-console -n 30 --no-pager
+```
+
+To preview the interface locally without a radio, run `python3 console.py --demo --config config.example.json` from the repository and open `http://localhost:8089`.
+
+## License
+
+The console is distributed under [GPL version 3](LICENSE). The voice squelch and noise blanker were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web/blob/9835eb410a27ca0b82b52f2fe46d9e560ccc1a3c/html/lr.js).
