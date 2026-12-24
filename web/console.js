@@ -36,6 +36,13 @@ function readouts(card) {
   for (const button of card.el.querySelectorAll("[data-toggle]")) {
     button.setAttribute("aria-pressed", String(values[button.dataset.toggle]));
   }
+  // Match the mono StereoPanner's equal-power balance, with the louder side at full color.
+  const angle = (values.pan / 100 + 1) * Math.PI / 4;
+  const left = Math.cos(angle), right = Math.sin(angle);
+  const peak = Math.max(left, right);
+  const pan = card.el.querySelector("[data-pref=pan]");
+  pan.style.setProperty("--pan-left", (left / peak).toFixed(3));
+  pan.style.setProperty("--pan-right", (right / peak).toFixed(3));
 }
 
 function processingUI(card) {
@@ -70,10 +77,52 @@ function applyMix() {
   }
 }
 
+function syncName(card) {
+  const source = card.radio.source ?? "";
+  if (card.nameSource !== source) {
+    card.nameSource = source;
+    card.nameDirty = false;
+    card.nameError.hidden = true;
+  }
+  card.nameInput.readOnly = !radioReady || !bank.names || Boolean(card.namePending);
+  const saved = bank.names?.[source]?.[card.id] ?? "";
+  if (!card.nameDirty && card.nameInput.value !== saved) card.nameInput.value = saved;
+}
+
+async function saveName(card) {
+  if (!card.nameDirty || card.nameInput.readOnly) return;
+  const source = card.nameSource;
+  const name = card.nameInput.value.trim();
+  card.namePending = true;
+  card.nameError.hidden = true;
+  syncName(card);
+  try {
+    const response = await fetch("/api/channel-names", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({source, channel: card.id, name}), signal: AbortSignal.timeout(5000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    const names = bank.names[source] ??= {};
+    if (result.name) names[card.id] = result.name;
+    else delete names[card.id];
+    if (card.nameSource === source) card.nameDirty = false;
+  } catch (error) {
+    if (card.nameSource === source) {
+      card.nameError.textContent = error.message || "Could not save the channel name.";
+      card.nameError.hidden = false;
+    }
+  } finally {
+    card.namePending = false;
+    syncName(card);
+  }
+}
+
 function syncCard(card, data) {
   const changed = !card.radio || card.radio.hz !== data.hz || card.radio.mode !== data.mode ||
     card.radio.active !== data.active || card.radio.source !== data.source;
   card.radio = data;
+  syncName(card);
   const el = card.el;
   if (!card.dirty && (changed || card.refreshInputs)) {
     el.querySelector(".frequency").value = data.hz == null ? "" : data.hz / 1000;
@@ -154,9 +203,26 @@ async function command(card, action) {
 
 function createCard(id) {
   const el = template.content.firstElementChild.cloneNode(true);
-  el.querySelector(".channel-number").textContent = String(id).padStart(2, "0");
+  const number = String(id).padStart(2, "0");
+  el.querySelector(".channel-number").textContent = number;
   const mix = {...defaults, ...channelSettings[id - 1], solo: false, monitor: false};
-  const card = {id, mix, el, nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i")};
+  const nameInput = el.querySelector(".channel-name");
+  const card = {id, mix, el, nameInput, nameError: el.querySelector(".channel-name-error"),
+    nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i")};
+  nameInput.setAttribute("aria-label", `Name for channel ${number}`);
+  nameInput.addEventListener("input", () => { card.nameDirty = true; });
+  nameInput.addEventListener("change", () => void saveName(card));
+  nameInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void saveName(card);
+    } else if (event.key === "Escape" && !card.namePending) {
+      card.nameDirty = false;
+      card.nameError.hidden = true;
+      syncName(card);
+    }
+  });
   for (const input of el.querySelectorAll("[data-pref]")) {
     const key = input.dataset.pref;
     if (input.type === "checkbox") input.checked = Boolean(mix[key]);

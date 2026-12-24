@@ -34,6 +34,17 @@ HEADER = struct.Struct("!BHH")
 GROUP_HEADER = struct.Struct("!IHH")
 
 
+def write_state(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
+        try:
+            json.dump(data, temp)
+            temp.close()
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+
 def frequency_hz(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,3})?", value):
         raise ValueError("Enter the frequency in kHz, with up to three decimal places.")
@@ -70,6 +81,7 @@ class Receiver:
         self.config = config
         self.state_file = state_file
         self.monitor_file = state_file.with_name(state_file.stem + ".monitor.json")
+        self.names_file = state_file.with_name(state_file.stem + ".names.json")
         self.demo = demo
         self.done = threading.Event()
         self.lock = threading.RLock()
@@ -86,6 +98,15 @@ class Receiver:
         self.monitor = [dict(row, hz=None) for row in self.bank]
         self.tuners = self.bank + self.monitor
         self.hidden_presets = []
+        self.names = {}
+        if self.names_file.is_file() and not demo:
+            try:
+                saved_names = json.loads(self.names_file.read_text())
+                if not isinstance(saved_names, dict) or not all(isinstance(rows, dict) for rows in saved_names.values()):
+                    raise ValueError("Expected names grouped by source.")
+                self.names = saved_names
+            except (OSError, ValueError) as exc:
+                print(f"Could not read channel names: {exc}", flush=True)
         if state_file.is_file() and not demo:
             saved = json.loads(state_file.read_text())
             self.hidden_presets = saved[SLOTS:]
@@ -121,7 +142,7 @@ class Receiver:
                 self.next_group_scan = time.monotonic() + 3
             return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
                     "channels": [dict(row) for row in self.bank], "groups": self.groups,
-                    "monitor": [dict(row) for row in self.monitor]}
+                    "monitor": [dict(row) for row in self.monitor], "names": self.names}
 
     def save(self, monitor=False):
         if self.demo:
@@ -131,14 +152,37 @@ class Receiver:
         presets = [{"hz": row["hz"], "mode": row["mode"]} for row in rows]
         if not monitor:
             presets.extend(self.hidden_presets)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
-            try:
-                json.dump(presets, temp)
-                temp.close()
-                os.replace(temp.name, path)
-            finally:
-                Path(temp.name).unlink(missing_ok=True)
+        write_state(path, presets)
+
+    def rename_channel(self, source, channel, name):
+        if not isinstance(source, str) or type(channel) is not int or not isinstance(name, str):
+            raise ValueError("Expected a channel name and source.")
+        name = name.strip()
+        if len(name) > 10 or (name and not name.isprintable()):
+            raise ValueError("Use up to 10 printable characters for the channel name.")
+
+        with self.lock:
+            count = len(self.bank)
+            if source:
+                group = next((item for item in self.groups if item["id"] == source), None)
+                count = len(group["streams"]) if group else 0
+            if not 1 <= channel <= count:
+                raise ValueError("This channel is unavailable in the selected source.")
+            key = str(channel)
+            names = self.names.copy()
+            rows = names.get(source, {}).copy()
+            if name:
+                rows[key] = name
+            else:
+                rows.pop(key, None)
+            if rows:
+                names[source] = rows
+            else:
+                names.pop(source, None)
+            if not self.demo:
+                write_state(self.names_file, names)
+            self.names = names
+        return {"name": name}
 
     def command(self, index, hz, mode, apply):
         self.last_command[index] = time.monotonic()
@@ -354,8 +398,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted(post=True):
             self.respond({"error": "Use the receiver console to control channels."}, 403)
             return
-        match = re.fullmatch(r"/api/channels/(\d{1,2})", urlsplit(self.path).path)
-        if not match or not 1 <= int(match[1]) <= SLOTS:
+        path = urlsplit(self.path).path
+        rename = path == "/api/channel-names"
+        match = re.fullmatch(r"/api/channels/(\d{1,2})", path)
+        if not rename and (not match or not 1 <= int(match[1]) <= SLOTS):
             self.respond({"error": "Channel not found."}, 404)
             return
         try:
@@ -366,22 +412,25 @@ class Handler(BaseHTTPRequestHandler):
             command = json.loads(self.rfile.read(size))
             if not isinstance(command, dict):
                 raise ValueError("Expected a channel command.")
-            index = int(match[1]) - 1
             receiver = self.server.receiver
             source = command.get("source")
-            action = command.get("action")
-            if source == MONITOR_GROUP:
-                index = receiver.monitor_slot(index)
-            elif source is not None:
-                raise ValueError("This channel group is read-only.")
-            if action == "reset" and source == MONITOR_GROUP:
-                row = receiver.reset_monitor(index)
-            elif action == "release" and source is None:
-                row = receiver.release(index)
-            elif action == "tune" and command.get("mode") in MODES:
-                row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
+            if rename:
+                row = receiver.rename_channel(source, command.get("channel"), command.get("name"))
             else:
-                raise ValueError("Select a supported receive mode.")
+                index = int(match[1]) - 1
+                action = command.get("action")
+                if source == MONITOR_GROUP:
+                    index = receiver.monitor_slot(index)
+                elif source is not None:
+                    raise ValueError("This channel group is read-only.")
+                if action == "reset" and source == MONITOR_GROUP:
+                    row = receiver.reset_monitor(index)
+                elif action == "release" and source is None:
+                    row = receiver.release(index)
+                elif action == "tune" and command.get("mode") in MODES:
+                    row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
+                else:
+                    raise ValueError("Select a supported receive mode.")
         except (TypeError, ValueError) as exc:
             error = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else "Expected a channel command."
             self.respond({"error": error}, 400)

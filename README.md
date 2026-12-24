@@ -10,7 +10,11 @@ Choose a named **Source** to see and listen to every channel in that radiod grou
 
 In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
 
+Use the **Name** box beside the SNR reading to add a label of up to 10 characters. Press Enter or click away to save. Clear the box to remove the name. Names are shared across browsers and saved on the receiver for each source and channel number.
+
 Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**, and **Pan** are per slot. Master volume controls the whole stereo mix. **Release** immediately removes a manual tuner from the mix and lets the short radio lease expire. Frequency and mode presets are saved on the receiver. Playback settings are saved in each browser.
+
+The channel volume slider has marks at 25% intervals. The pan bar is solid at center and fades toward the quieter side as you move the slider.
 
 Open **SQ / NB** on any channel. AM, SAM, USB, and LSB have independent HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for browser squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR in the console, so their browser gate passes audio through. CW bypasses these voice processors. Both SQ and NB start off.
 

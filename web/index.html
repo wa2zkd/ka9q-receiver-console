@@ -24,7 +24,8 @@
     <section class="master" aria-labelledby="audio-heading">
       <div><h2 id="audio-heading">Speaker mix</h2><p id="audio-status" role="status">Audio stopped</p></div>
       <button id="speaker" class="primary" type="button" disabled>Start audio</button>
-      <label class="master-range" for="master-volume">Master volume <output id="master-label">45%</output>
+      <label class="master-range" for="master-volume">
+        <span>Master volume</span><span id="master-label" aria-hidden="true">45%</span>
         <input id="master-volume" type="range" min="0" max="100" value="45">
       </label>
       <button id="clear-solo" type="button" disabled>Clear solo</button>
@@ -40,15 +41,24 @@
     <footer>Receive only <span>Shared tuning · Mixer settings are saved in this browser</span></footer>
   </main>
 
+  <datalist id="volume-ticks">
+    <option value="0"></option><option value="25"></option><option value="50"></option>
+    <option value="75"></option><option value="100"></option>
+  </datalist>
+
   <template id="channel-template">
     <article class="channel">
       <div class="channel-main">
         <header class="channel-head">
-          <h3>Channel <span class="channel-number"></span></h3>
-          <div class="channel-readings">
+          <div class="channel-identity">
+            <h3>Channel <span class="channel-number"></span></h3>
             <span class="channel-state">Standby</span>
-            <span class="rf-snr" title="Radio passband SNR">— dB SNR</span>
           </div>
+          <div class="channel-readings">
+            <span class="rf-snr" title="Radio passband SNR">— dB SNR</span>
+            <input class="channel-name" type="text" maxlength="10" placeholder="Name" title="Up to 10 characters. Press Enter to save." autocomplete="off" spellcheck="false" readonly>
+          </div>
+          <p class="channel-name-error" role="status" hidden></p>
           <div class="meter" aria-hidden="true"><i></i></div>
         </header>
         <form class="tuning">
@@ -67,8 +77,16 @@
             <button type="button" data-toggle="mute" aria-pressed="false">Mute</button>
             <button type="button" data-toggle="solo" aria-pressed="false">Solo</button>
           </div>
-          <label class="fader">Volume <output data-read="volume"></output><input type="range" data-pref="volume" min="0" max="100"></label>
-          <label class="fader">Pan <output data-read="pan"></output><input type="range" data-pref="pan" min="-100" max="100"></label>
+          <label class="fader">
+            <span>Volume</span><span class="fader-readout" data-read="volume" aria-hidden="true"></span>
+            <input type="range" data-pref="volume" min="0" max="100" list="volume-ticks">
+          </label>
+          <label class="fader pan-fader">
+            <span>Pan</span><span class="fader-readout" data-read="pan" aria-hidden="true"></span>
+            <span class="pan-track">
+              <input type="range" data-pref="pan" min="-100" max="100">
+            </span>
+          </label>
         </div>
       </div>
       <details class="processors">
