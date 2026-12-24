@@ -1,0 +1,14 @@
+[Unit]
+Description=KA9Q 16-channel receiver console
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/.local/share/ka9q-receiver-console
+ExecStart=/usr/bin/python3 console.py --config config.json
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

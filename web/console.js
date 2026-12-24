@@ -1,0 +1,427 @@
+"use strict";
+
+const find = id => document.getElementById(id);
+const cards = [];
+const MONITOR_GROUP = "radio:MONITOR";
+const SOURCE_SETTING = "ka9q-channel-bank-source";
+const template = find("channel-template");
+const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false,
+  detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
+  rejectTone: true, rejectImpulse: true, sensitivity: 50, fmThreshold: 8, monitor: false};
+let storage = {};
+let preferredSource = MONITOR_GROUP;
+let radioReady = false, demo = false, player = null, heardAudio = false;
+let bank = null, group = null, groupOptions = "", sourceKey = "";
+try {
+  preferredSource = localStorage.getItem(SOURCE_SETTING) ?? MONITOR_GROUP;
+  storage = JSON.parse(localStorage.getItem("ka9q-channel-bank") || "{}") || {};
+} catch {}
+const channelSettings = Array.isArray(storage.channels) ? storage.channels : [];
+
+function saveMix(card) {
+  if (card) channelSettings[card.id - 1] = {...card.mix, solo: false, monitor: false};
+  const master = Number(find("master-volume").value);
+  try { localStorage.setItem("ka9q-channel-bank", JSON.stringify({channels: channelSettings, master})); } catch {}
+}
+
+function readouts(card) {
+  const values = card.mix;
+  const units = {volume: "%", hang: " ms", depth: " dB", delay: " ms", fmThreshold: " dB"};
+  for (const output of card.el.querySelectorAll("[data-read]")) {
+    const key = output.dataset.read;
+    const value = values[key];
+    output.textContent = key === "pan" ? value === 0 ? "Center" : `${value < 0 ? "L" : "R"} ${Math.abs(value)}` :
+      `${value}${units[key] || ""}`;
+  }
+  for (const button of card.el.querySelectorAll("[data-toggle]")) {
+    button.setAttribute("aria-pressed", String(values[button.dataset.toggle]));
+  }
+}
+
+function processingUI(card) {
+  const mode = card.radio?.active ? card.radio.mode : card.el.querySelector(".mode").value;
+  const voice = VOICE_MODES.has(mode), fm = mode === "nfm";
+  const {el, mix, dsp} = card;
+  el.querySelector("[data-pref=sq]").disabled = !voice && !fm;
+  el.querySelector("[data-pref=nb]").disabled = !voice;
+  el.querySelector(".voice-settings").hidden = !(voice && mix.sq);
+  el.querySelector(".fm-settings").hidden = !(fm && mix.sq);
+  el.querySelector(".nb-settings").hidden = !(voice && mix.nb);
+  const status = [];
+  if ((voice || fm) && mix.sq) status.push(dsp && player && card.radio?.active ? `SQ ${dsp.status}` : "SQ on");
+  if (voice && mix.nb) status.push("NB on");
+  el.querySelector(".processor-status").textContent = status.join(" · ") || "Off";
+  el.querySelector(".processor-note").textContent = !voice && !fm ? "SQ and NB are bypassed in CW." :
+    fm ? "FM squelch uses radio SNR. Noise blanking is for AM and sideband." : "";
+  el.querySelector(".repair-count").textContent = `${dsp?.repaired || 0} impulses repaired`;
+}
+
+function applyMix() {
+  const hasSolo = cards.some(card => card.radio?.active && card.mix.solo);
+  find("clear-solo").disabled = !cards.some(card => card.mix.solo);
+  find("master-label").textContent = `${find("master-volume").value}%`;
+  if (!player) return;
+  const now = player.context.currentTime;
+  player.master.gain.setTargetAtTime(Number(find("master-volume").value) / 100, now, 0.03);
+  for (const card of cards) {
+    const on = card.radio?.active && !card.mix.mute && (!hasSolo || card.mix.solo);
+    card.gain.gain.setTargetAtTime(on ? card.mix.volume / 100 : 0, now, 0.015);
+    card.pan.pan.setTargetAtTime(card.mix.pan / 100, now, 0.025);
+  }
+}
+
+function syncCard(card, data) {
+  const changed = !card.radio || card.radio.hz !== data.hz || card.radio.mode !== data.mode ||
+    card.radio.active !== data.active || card.radio.source !== data.source;
+  card.radio = data;
+  const el = card.el;
+  if (!card.dirty && (changed || card.refreshInputs)) {
+    el.querySelector(".frequency").value = data.hz == null ? "" : data.hz / 1000;
+    const mode = el.querySelector(".mode");
+    if (data.mode && ![...mode.options].some(option => option.value === data.mode)) {
+      mode.querySelector("[data-group-mode]")?.remove();
+      const option = new Option(data.mode.toUpperCase(), data.mode);
+      option.dataset.groupMode = "true";
+      mode.add(option);
+    }
+    mode.value = data.mode || "usb";
+    if (!data.source) mode.querySelector("[data-group-mode]")?.remove();
+    card.refreshInputs = false;
+  }
+  const readOnly = Boolean(data.source) && !data.editable;
+  const stale = (!data.source || data.saved) && data.active && !demo &&
+    (!data.updated || Date.now() / 1000 - data.updated > 7);
+  el.classList.toggle("is-tuned", data.active);
+  el.classList.toggle("is-stale", stale);
+  el.querySelector(".channel-state").textContent = card.busy ? "Applying…" : stale ? "Waiting for radio" :
+    data.saved ? "Saved" : data.source ? (data.active ? "Linked" : "Empty") : data.active ? "Tuned" : "Standby";
+  el.querySelector(".rf-snr").textContent = stale || data.snr == null ? "— dB SNR" :
+    data.snr <= -99 ? "Below noise" : `${data.snr.toFixed(1)} dB SNR`;
+  el.querySelector(".frequency").readOnly = readOnly || card.busy;
+  el.querySelector(".mode").disabled = readOnly || card.busy;
+  const tune = el.querySelector(".tune"), release = el.querySelector(".release");
+  el.classList.toggle("is-linked", readOnly);
+  tune.hidden = release.hidden = readOnly;
+  tune.textContent = data.editable ? "Tune & save" : "Tune";
+  tune.disabled = readOnly || card.busy || !radioReady;
+  release.textContent = data.editable ? "Default" : "Release";
+  release.title = data.editable ? "Restore the radiod frequency and mode" : "";
+  release.disabled = readOnly || card.busy || !radioReady || (data.editable ? !data.saved : !data.active);
+  if (changed) {
+    card.used = 0;
+    card.next = 0;
+    card.dsp = null;
+    card.level = 0;
+    for (const node of card.nodes) node.stop();
+    card.nodes.clear();
+  }
+  processingUI(card);
+}
+
+async function command(card, action) {
+  if ((group && !card.radio?.editable) || card.busy || !radioReady) return;
+  const source = group?.id;
+  const view = card.radio.source;
+  const error = card.el.querySelector(".channel-error");
+  error.hidden = true;
+  card.busy = true;
+  syncCard(card, card.radio);
+  try {
+    const request = {action, frequency: card.el.querySelector(".frequency").value,
+      mode: card.el.querySelector(".mode").value};
+    if (source) request.source = source;
+    const response = await fetch(`/api/channels/${card.id}`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    if (card.radio.source === view) {
+      card.dirty = false;
+      card.refreshInputs = true;
+    }
+    const rows = source ? bank.monitor : bank.channels;
+    rows[card.id - 1] = result;
+  } catch (problem) {
+    if (card.radio.source === view) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    }
+  } finally {
+    card.busy = false;
+    renderBank();
+  }
+}
+
+function createCard(id) {
+  const el = template.content.firstElementChild.cloneNode(true);
+  el.querySelector(".channel-number").textContent = String(id).padStart(2, "0");
+  const mix = {...defaults, ...channelSettings[id - 1], solo: false, monitor: false};
+  const card = {id, mix, el, nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i")};
+  for (const input of el.querySelectorAll("[data-pref]")) {
+    const key = input.dataset.pref;
+    if (input.type === "checkbox") input.checked = Boolean(mix[key]);
+    else {
+      input.value = mix[key];
+      if (input.type === "range") mix[key] = Number(input.value);
+    }
+    input.addEventListener("input", () => {
+      mix[key] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
+      saveMix(card);
+      readouts(card);
+      processingUI(card);
+      applyMix();
+    });
+  }
+  for (const input of el.querySelectorAll(".frequency,.mode")) input.addEventListener("input", () => {
+    card.dirty = true;
+    processingUI(card);
+  });
+  for (const toggle of el.querySelectorAll("[data-toggle]")) toggle.addEventListener("click", () => {
+    const key = toggle.dataset.toggle;
+    mix[key] = !mix[key];
+    readouts(card);
+    saveMix(card);
+    applyMix();
+  });
+  el.querySelector("form").addEventListener("submit", event => { event.preventDefault(); void command(card, "tune"); });
+  el.querySelector(".release").addEventListener("click", () => void command(card, card.radio?.editable ? "reset" : "release"));
+  readouts(card);
+  processingUI(card);
+  return card;
+}
+
+function resizeBank(count) {
+  while (cards.length > count) cards.pop().el.remove();
+  if (cards.length === count) return;
+  const added = document.createDocumentFragment();
+  while (cards.length < count) {
+    const card = createCard(cards.length + 1);
+    cards.push(card);
+    added.append(card.el);
+  }
+  find("channels").append(added);
+}
+
+function schedule(card, rate, bytes) {
+  if (!card.radio?.active) return;
+  if (card.rate !== rate || !card.dsp) {
+    card.rate = rate;
+    card.dsp = new ChannelDSP(rate);
+    card.buffer = new Float32Array(rate / 10);
+    card.used = 0;
+    card.next = 0;
+  }
+  const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let offset = 0; offset < bytes.length; offset += 2) {
+    card.buffer[card.used++] = source.getInt16(offset, true) / 32768;
+    if (card.used < card.buffer.length) continue;
+    card.used = 0;
+    const context = player.context;
+    const now = context.currentTime;
+    if (card.next < now + 0.01) card.next = now + 0.16;
+    if (card.next > now + 0.65) continue;
+    let peak = 0;
+    for (const sample of card.buffer) peak = Math.max(Math.abs(sample), peak);
+    card.level = clip(1 + 20 * Math.log10(Math.max(0.00001, peak)) / 55);
+    card.dsp.process(card.buffer, card.mix, card.radio);
+    const audio = context.createBuffer(1, card.buffer.length, rate);
+    audio.copyToChannel(card.buffer, 0);
+    const node = context.createBufferSource();
+    node.buffer = audio;
+    node.connect(card.gain);
+    card.nodes.add(node);
+    node.onended = () => { card.nodes.delete(node); node.disconnect(); };
+    node.start(card.next);
+    card.next += audio.duration;
+    if (!heardAudio) {
+      heardAudio = true;
+      find("audio-status").textContent = "Live audio · all tuned channels";
+    }
+  }
+}
+
+function stopAudio(message = "Audio stopped") {
+  if (player) {
+    const current = player;
+    player = null;
+    current.abort.abort();
+    void current.context.close().catch(() => {});
+  }
+  for (const card of cards) {
+    card.nodes.clear();
+    card.used = card.next = 0;
+    card.dsp = null;
+    card.level = 0;
+    processingUI(card);
+  }
+  find("speaker").textContent = "Start audio";
+  find("audio-status").textContent = message;
+}
+
+async function startAudio() {
+  if (demo) return;
+  const url = group ? `/api/audio?group=${encodeURIComponent(group.id)}&layout=full` : "/api/audio";
+  const slotBytes = group ? 4 : 1;
+  const headerSize = slotBytes + 4;
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) throw new Error("This browser does not support speaker playback.");
+  const context = new Audio({latencyHint: "interactive"});
+  const master = context.createGain();
+  const limiter = context.createDynamicsCompressor();
+  limiter.threshold.value = -8;
+  limiter.knee.value = 4;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.004;
+  limiter.release.value = 0.12;
+  master.connect(limiter).connect(context.destination);
+  const current = {context, master, abort: new AbortController()};
+  player = current;
+  heardAudio = false;
+  for (const card of cards) {
+    card.gain = context.createGain();
+    card.gain.gain.value = 0;
+    card.pan = context.createStereoPanner();
+    card.gain.connect(card.pan).connect(master);
+  }
+  applyMix();
+  find("speaker").textContent = "Stop audio";
+  find("audio-status").textContent = "Connecting audio…";
+  try {
+    await context.resume();
+    if (player !== current) return;
+    const response = await fetch(url, {cache: "no-store", signal: current.abort.signal});
+    if (!response.ok || !response.body) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || "Could not connect to the audio stream.");
+    }
+    find("audio-status").textContent = "Waiting for tuned channel audio…";
+    const reader = response.body.getReader();
+    let pending = new Uint8Array(0);
+    while (player === current) {
+      const {value, done} = await reader.read();
+      if (done || player !== current) break;
+      const bytes = new Uint8Array(pending.length + value.length);
+      bytes.set(pending);
+      bytes.set(value, pending.length);
+      const view = new DataView(bytes.buffer);
+      let i = 0;
+      while (i + headerSize <= bytes.length) {
+        const channel = slotBytes === 4 ? view.getUint32(i) : bytes[i];
+        const rate = view.getUint16(i + slotBytes), length = view.getUint16(i + slotBytes + 2);
+        if (channel > cards.length || length > 4096 || length % 2) throw new Error("Unexpected audio packet.");
+        const firstSample = i + headerSize, end = firstSample + length;
+        if (end > bytes.length) break;
+        if (channel && (rate === 12000 || rate === 24000 || rate === 48000))
+          schedule(cards[channel - 1], rate, bytes.subarray(firstSample, end));
+        i = end;
+      }
+      pending = bytes.slice(i);
+    }
+    if (player === current) stopAudio("Audio stream ended. Press Start audio to reconnect.");
+  } catch (error) {
+    if (player === current) stopAudio(error.message);
+  }
+}
+
+function renderBank() {
+  if (!bank) return;
+  resizeBank(group ? group.streams.length : bank.channels.length);
+  if (!group) {
+    find("channel-count").textContent = `${bank.channels.filter(row => row.active).length} / ${cards.length} tuned`;
+    for (const row of bank.channels) {
+      const card = cards[row.id - 1];
+      if (!card.busy || card.radio.source) syncCard(card, row);
+    }
+  } else {
+    const streams = group.streams;
+    const editable = group.id === MONITOR_GROUP && Array.isArray(bank.monitor);
+    const saved = editable ? bank.monitor.slice(0, streams.length).filter(row => row.hz != null).length : 0;
+    find("channel-count").textContent = `${streams.length} ${streams.length === 1 ? "channel" : "channels"}${saved ? ` · ${saved} saved` : ""}`;
+    const source = group.id;
+    for (let i = 0; i < streams.length; i++) {
+      const card = cards[i];
+      if (card.busy && card.radio.source === source) continue;
+      const entry = editable ? bank.monitor[i] : null;
+      const base = {id: i + 1, mode: group.mode, hz: streams[i].hz, active: true, snr: null, updated: null};
+      const saved = entry?.hz != null;
+      syncCard(card, {...(saved ? entry : base), source, editable: Boolean(entry), saved});
+    }
+  }
+  applyMix();
+}
+
+function updateSources() {
+  const source = find("group-source");
+  const options = JSON.stringify(bank.groups.map(({id, name}) => [id, name]));
+  if (options !== groupOptions) {
+    source.replaceChildren(new Option("Manual tuners", ""),
+      ...bank.groups.map(item => new Option(item.name, item.id)));
+    source.value = bank.groups.some(item => item.id === preferredSource) ? preferredSource : "";
+    groupOptions = options;
+  }
+  group = bank.groups.find(item => item.id === source.value) || null;
+  const nextKey = group ? JSON.stringify(group) : `manual/${bank.channels.length}`;
+  if (nextKey !== sourceKey) {
+    if (player) stopAudio();
+    for (const card of cards) {
+      card.dirty = false;
+      card.refreshInputs = true;
+      card.el.querySelector(".channel-error").hidden = true;
+    }
+  }
+  sourceKey = nextKey;
+  find("group-description").textContent = group?.id === MONITOR_GROUP && Array.isArray(bank.monitor) ?
+    "Tune & save remembers this channel on the console. Default restores the radiod setting." :
+    group ? group.multicast : "Enter a frequency and mode, then press Tune.";
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
+    if (!response.ok) throw new Error("Dashboard is unavailable.");
+    const data = await response.json();
+    bank = data;
+    radioReady = true;
+    demo = data.demo;
+    document.body.classList.add("connected");
+    find("connection").textContent = data.demo ? "Preview · no radio audio" : data.radio;
+    find("speaker").disabled = demo;
+    updateSources();
+    renderBank();
+  } catch {
+    radioReady = false;
+    document.body.classList.remove("connected");
+    find("connection").textContent = "Console disconnected";
+    for (const card of cards) if (card.radio) syncCard(card, card.radio);
+  } finally {
+    setTimeout(refresh, 1300);
+  }
+}
+
+find("group-source").addEventListener("change", event => {
+  if (!bank) return;
+  preferredSource = event.target.value;
+  try { localStorage.setItem(SOURCE_SETTING, preferredSource); } catch {}
+  updateSources();
+  renderBank();
+});
+if (typeof storage.master === "number") find("master-volume").value = storage.master;
+find("master-volume").addEventListener("input", () => { applyMix(); saveMix(); });
+find("clear-solo").addEventListener("click", () => {
+  for (const card of cards) { card.mix.solo = false; readouts(card); }
+  applyMix();
+});
+find("speaker").addEventListener("click", () => {
+  if (player) stopAudio();
+  else void startAudio().catch(error => stopAudio(error.message));
+});
+setInterval(() => {
+  for (const card of cards) {
+    card.meter.style.width = `${Math.round(card.level * 100)}%`;
+    card.level *= 0.8;
+    if (card.el.querySelector(".processors").open) processingUI(card);
+  }
+}, 160);
+window.addEventListener("pagehide", () => { if (player) stopAudio(); });
+applyMix();
+void refresh();

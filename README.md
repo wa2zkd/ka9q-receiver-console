@@ -16,7 +16,7 @@ Open **SQ / NB** on any channel. AM, SAM, USB, and LSB have independent HYBRID, 
 
 ## Add a group
 
-Set `radiod_config` to the active radiod configuration file. The example uses `/etc/radio/radiod@rx888-web.conf`. The console reads named sections that contain frequencies and publish signed 16-bit PCM at 12, 24, or 48 ksps. It checks for changes while the browser is open. When your new radiod section is running, choose it in **Source**. Use a distinct multicast group name, specify the mode and sample rate, and provide a `freq` list. A group with TTL 0 works on this same host.
+Set `radiod_config` to the path of your active radiod configuration file to load its groups. The console reads named sections that contain frequencies and publish signed 16-bit PCM at 12, 24, or 48 ksps. It checks for changes while the browser is open. When your new radiod section is running, choose it in **Source**. Use a distinct multicast group name, specify the mode and sample rate, and provide a `freq` list. A group with TTL 0 works on this same host.
 
 To point to a compatible group defined elsewhere, add an entry to `groups` in `~/.local/share/ka9q-receiver-console/config.json` and restart the console service. Supply the stream's actual SSRC if it differs from its rounded frequency in kHz.
 
@@ -38,7 +38,7 @@ Addresses belong to groups set up on this receiver. Set `interface` to the appro
 
 The service uses Python 3.9 or newer, systemd, and [ka9q-radio](https://github.com/ka9q/ka9q-radio)'s `tune` executable. Run `sh ./install-user.sh` as your normal Linux user. This puts `config.json` in `~/.local/share/ka9q-receiver-console/` and preserves any existing settings.
 
-Set `radio` to your radiod status group and `tune` to the path of the executable. To enable LAN access, set `bind` to `0.0.0.0` and add your actual `HOST:PORT` to `allowed_hosts`, for example `radio.example:8089`. Keep the HTTP console on a trusted LAN. Frequency tuning is shared across browsers. Restart the console after editing its settings.
+Set `radio` to your radiod status group and `tune` to the path of the executable. The console uses `audio_group` for its own loopback PCM streams. Change the example address if it is in use on your host. To enable LAN access, set `bind` to `0.0.0.0` and add your actual `HOST:PORT` to `allowed_hosts`, for example `radio.example:8089`. Keep the HTTP console on a trusted LAN. Frequency tuning is shared across browsers. Restart the console after editing its settings.
 
 ```sh
 systemctl --user restart ka9q-receiver-console

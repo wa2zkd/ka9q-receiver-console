@@ -1,0 +1,11 @@
+{
+  "radio": "radio.example",
+  "radiod_config": null,
+  "groups": [],
+  "tune": "/usr/local/bin/tune",
+  "audio_group": "239.255.0.17",
+  "bind": "127.0.0.1",
+  "port": 8089,
+  "allowed_hosts": ["localhost:8089", "127.0.0.1:8089"],
+  "state_file": "channel-bank.json"
+}

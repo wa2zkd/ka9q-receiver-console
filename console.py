@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Receive-only KA9Q channel bank and LAN audio multiplexer."""
+
+import argparse
+import array
+import ipaddress
+import json
+import math
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from decimal import Decimal, InvalidOperation
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from groups import read_groups
+
+WEB = Path(__file__).resolve().parent / "web"
+MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
+         "cwu": 12000, "cwl": 12000, "nfm": 24000}
+STARTERS = (8912, 11387, 13276, 17919, 21931)
+SLOTS = 16
+MONITOR_GROUP = "radio:MONITOR"
+LIFETIME = 1200
+HEADER = struct.Struct("!BHH")
+GROUP_HEADER = struct.Struct("!IHH")
+
+
+def frequency_hz(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,3})?", value):
+        raise ValueError("Enter the frequency in kHz, with up to three decimal places.")
+    try:
+        result = int(Decimal(value) * 1000)
+    except InvalidOperation:
+        raise ValueError("Enter a valid frequency in kHz.") from None
+    if not 100_000 <= result <= 30_000_000:
+        raise ValueError("Choose a frequency from 100 to 30,000 kHz.")
+    return result
+
+
+def rtp_pcm(packet):
+    """Return SSRC, sequence number, and PCM from an RTP version 2 packet."""
+    if len(packet) < 12 or packet[0] >> 6 != 2:
+        return None
+    offset = 12 + 4 * (packet[0] & 15)
+    if packet[0] & 16:
+        if len(packet) < offset + 4:
+            return None
+        offset += 4 + 4 * int.from_bytes(packet[offset + 2:offset + 4], "big")
+    end = len(packet)
+    if packet[0] & 32:
+        if not packet[-1]:
+            return None
+        end -= packet[-1]
+    if not 0 < end - offset <= 4096 or (end - offset) % 2:
+        return None
+    return int.from_bytes(packet[8:12], "big"), int.from_bytes(packet[2:4], "big"), packet[offset:end]
+
+
+class Receiver:
+    def __init__(self, config, state_file, demo=False):
+        self.config = config
+        self.state_file = state_file
+        self.monitor_file = state_file.with_name(state_file.stem + ".monitor.json")
+        self.demo = demo
+        self.done = threading.Event()
+        self.lock = threading.RLock()
+        self.slot_locks = [threading.Lock() for _ in range(2 * SLOTS)]
+        self.clients = set()
+        self.monitor_clients = set()
+        self.ssrc_base = 1_500_000_000 + 32 * secrets.randbelow(10_000_000)
+        self.groups = read_groups(config)
+        self.next_group_scan = time.monotonic() + 3
+        self.last_command = [0.0] * (2 * SLOTS)
+        self.bank = [{"id": i + 1, "hz": STARTERS[i] * 1000 if i < len(STARTERS) else None,
+                      "mode": "usb", "active": False, "snr": None, "updated": None}
+                     for i in range(SLOTS)]
+        self.monitor = [dict(row, hz=None) for row in self.bank]
+        self.tuners = self.bank + self.monitor
+        self.hidden_presets = []
+        if state_file.is_file() and not demo:
+            saved = json.loads(state_file.read_text())
+            self.hidden_presets = saved[SLOTS:]
+            for slot, row in zip(self.bank, saved):
+                hz, mode = row.get("hz"), row.get("mode")
+                if hz is None or (type(hz) is int and 100_000 <= hz <= 30_000_000):
+                    slot["hz"] = hz
+                if mode in MODES:
+                    slot["mode"] = mode
+        if self.monitor_file.is_file() and not demo:
+            for slot, saved in zip(self.monitor, json.loads(self.monitor_file.read_text())):
+                hz, mode = saved.get("hz"), saved.get("mode")
+                if type(hz) is int and 100_000 <= hz <= 30_000_000 and mode in MODES:
+                    slot.update(hz=hz, mode=mode, active=True)
+        if not demo:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self.sock.bind((config["audio_group"], 5004))
+                self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                     socket.inet_aton(config["audio_group"]) + socket.inet_aton("127.0.0.1"))
+                self.sock.settimeout(0.4)
+            except OSError:
+                self.sock.close()
+                raise
+            threading.Thread(target=self.receive, daemon=True).start()
+            threading.Thread(target=self.renew, daemon=True).start()
+
+    def status(self):
+        with self.lock:
+            if time.monotonic() >= self.next_group_scan:
+                self.groups = read_groups(self.config)
+                self.next_group_scan = time.monotonic() + 3
+            return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
+                    "channels": [dict(row) for row in self.bank], "groups": self.groups,
+                    "monitor": [dict(row) for row in self.monitor]}
+
+    def save(self, monitor=False):
+        if self.demo:
+            return
+        path = self.monitor_file if monitor else self.state_file
+        rows = self.monitor if monitor else self.bank
+        presets = [{"hz": row["hz"], "mode": row["mode"]} for row in rows]
+        if not monitor:
+            presets.extend(self.hidden_presets)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
+            try:
+                json.dump(presets, temp)
+                temp.close()
+                os.replace(temp.name, path)
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+
+    def command(self, index, hz, mode, apply):
+        self.last_command[index] = time.monotonic()
+        if self.demo:
+            return None
+        options = [self.config["tune"], "--radio", self.config["radio"], "--locale", "C",
+                   "--ssrc", str(self.ssrc_base + index)]
+        if apply:
+            options.extend(["--frequency", f"{hz // 1000}k{hz % 1000:03}", "--mode", mode,
+                            "--destination", self.config["audio_group"], "--channels", "1",
+                            "--samprate", str(MODES[mode]), "--encoding", "s16le", "--lifetime", str(LIFETIME)])
+        try:
+            result = subprocess.run(options, capture_output=True, text=True, timeout=2.5, check=True)
+        except (OSError, subprocess.SubprocessError):
+            raise RuntimeError("No tuning confirmation from radiod. Check the radio connection.") from None
+        reply = result.stdout.replace(",", "")
+        expected = [rf"^Frequency {hz}\.000 Hz$", rf"^Preset {mode}$", rf"^Sample rate {MODES[mode]} Hz$",
+                    "^Channels 1$", "^Encoding s16le$",
+                    rf"^Destination socket: {re.escape(self.config['audio_group'])}:5004$"]
+        if not all(re.search(pattern, reply, re.M) for pattern in expected):
+            raise RuntimeError("Radiod did not confirm the requested frequency, mode, and PCM format.")
+        if apply and mode == "nfm":
+            self.open_native_fm_squelch(index)
+        match = re.search(r"^SNR (\S+) dB$", reply, re.M)
+        snr = float(match[1]) if match else math.nan
+        return -99.0 if snr == -math.inf else snr if math.isfinite(snr) else None
+
+    def open_native_fm_squelch(self, index):
+        # Public KA9Q status.h TLVs: OUTPUT_SSRC=18, SQUELCH_OPEN=83,
+        # SQUELCH_CLOSE=84. A finite -1000 dB converts to zero in radiod's
+        # float power thresholds. The browser can then gate or monitor the PCM.
+        ssrc = struct.pack("!I", self.ssrc_base + index)
+        threshold = struct.pack("!f", -1000.0)
+        packet = b"\x01" + bytes((18, 4)) + ssrc + bytes((83, 4)) + threshold + bytes((84, 4)) + threshold + b"\0"
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+                sender.sendto(packet, (self.config["radio"], 5006))
+        except OSError:
+            raise RuntimeError("Could not open the native FM gate on this channel.") from None
+
+    def tune(self, index, hz, mode):
+        with self.slot_locks[index]:
+            with self.lock:
+                row = self.tuners[index]
+                previous = dict(row)
+                row.update(active=False, snr=None, updated=None)
+            try:
+                snr = self.command(index, hz, mode, apply=True)
+                with self.lock:
+                    row.update(hz=hz, mode=mode, active=True, snr=snr, updated=time.time())
+                    self.save(monitor=index >= SLOTS)
+                    return dict(row)
+            except (OSError, RuntimeError):
+                with self.lock:
+                    row.update(previous, snr=None, updated=None)
+                    self.last_command[index] = 0.0
+                raise
+
+    def reset_monitor(self, index):
+        with self.slot_locks[index], self.lock:
+            row = self.tuners[index]
+            previous = dict(row)
+            row.update(hz=None, mode="usb", active=False, snr=None, updated=None)
+            try:
+                self.save(monitor=True)
+            except OSError:
+                row.update(previous)
+                raise
+            return dict(row)
+
+    def monitor_slot(self, index):
+        with self.lock:
+            group = next((item for item in self.groups if item["id"] == MONITOR_GROUP), None)
+            if group is None or index >= len(group["streams"]):
+                raise ValueError("This MONITOR channel is unavailable.")
+            return index + SLOTS
+
+    def monitor_tuning(self, index):
+        with self.lock:
+            row = self.monitor[index]
+            return row["hz"], row["mode"]
+
+    def release(self, index):
+        with self.slot_locks[index], self.lock:
+            self.bank[index].update(active=False, snr=None, updated=None)
+            return dict(self.bank[index])
+
+    def renew(self):
+        while not self.done.wait(0.4):
+            for index, row in enumerate(self.tuners):
+                if self.done.is_set():
+                    break
+                if not row["active"] or time.monotonic() - self.last_command[index] < 3.5:
+                    continue
+                if not self.slot_locks[index].acquire(blocking=False):
+                    continue
+                try:
+                    if row["active"]:
+                        if row["updated"] is None:
+                            snr = self.command(index, row["hz"], row["mode"], apply=True)
+                        else:
+                            try:
+                                snr = self.command(index, row["hz"], row["mode"], apply=False)
+                            except RuntimeError:
+                                snr = self.command(index, row["hz"], row["mode"], apply=True)
+                        with self.lock:
+                            row.update(snr=snr, updated=time.time())
+                except RuntimeError:
+                    # Preserve the operator's setting and try again. PCM naturally
+                    # stops if the radio lease expires during an outage.
+                    with self.lock:
+                        row.update(snr=None, updated=None)
+                finally:
+                    self.slot_locks[index].release()
+
+    def receive(self):
+        previous = [None] * len(self.tuners)
+        while not self.done.is_set():
+            try:
+                packet, source = self.sock.recvfrom(8192)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if source[0] != "127.0.0.1":
+                continue
+            decoded = rtp_pcm(packet)
+            if not decoded:
+                continue
+            ssrc, sequence, pcm = decoded
+            index = ssrc - self.ssrc_base
+            if not 0 <= index < len(self.tuners):
+                continue
+            now = time.monotonic()
+            old = previous[index]
+            if old and now - old[1] < 0.4 and not 0 < (sequence - old[0]) % 65536 < 32768:
+                continue
+            previous[index] = (sequence, now)
+            with self.lock:
+                row = self.tuners[index]
+                monitor = index >= SLOTS
+                clients = tuple(self.monitor_clients if monitor else self.clients)
+                if not row["active"] or not row["updated"] or not clients:
+                    continue
+                rate = MODES[row["mode"]]
+                tuning = (row["hz"], row["mode"])
+            channel = index % SLOTS + 1
+            block = (channel, tuning, rate, pcm) if monitor else HEADER.pack(channel, rate, len(pcm)) + pcm
+            for client in clients:
+                try:
+                    client.put_nowait(block)
+                except queue.Full:
+                    # Skip queued audio for a slow browser instead of growing delay.
+                    try:
+                        client.get_nowait()
+                        client.put_nowait(block)
+                    except (queue.Empty, queue.Full):
+                        pass
+        self.sock.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        if len(args) > 1 and str(args[1]) not in {"200", "204"}:
+            super().log_message(fmt, *args)
+
+    def send(self, body, kind="application/json", status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def respond(self, data, status=200):
+        self.send(json.dumps(data, allow_nan=False).encode(), status=status)
+
+    def trusted(self, post=False):
+        host = self.headers.get("Host")
+        site = self.headers.get("Sec-Fetch-Site")
+        return (host in self.server.hosts and site not in {"cross-site", "same-site"}
+                and (not post or self.headers.get("Origin") == f"http://{host}"))
+
+    def do_GET(self):
+        if not self.trusted():
+            self.respond({"error": "Open the receiver console at its configured LAN address."}, 403)
+            return
+        path = urlsplit(self.path).path
+        if path == "/api/status":
+            self.respond(self.server.receiver.status())
+        elif path == "/api/audio":
+            query = parse_qs(urlsplit(self.path).query)
+            group_id = query.get("group", [None])[0]
+            if group_id is None:
+                self.audio()
+            else:
+                full_group = query.get("layout", [""])[0] == "full"
+                self.group_audio(group_id, None if full_group else query.get("page", ["0"])[0])
+        else:
+            asset = {"/": ("index.html", "text/html"), "/console.css": ("console.css", "text/css"),
+                     "/console.js": ("console.js", "text/javascript"), "/dsp.js": ("dsp.js", "text/javascript")}.get(path)
+            if asset:
+                self.send((WEB / asset[0]).read_bytes(), asset[1] + "; charset=utf-8")
+            elif path == "/favicon.ico":
+                self.send(b"", "image/x-icon", 204)
+            else:
+                self.respond({"error": "Not found."}, 404)
+
+    def do_POST(self):
+        if not self.trusted(post=True):
+            self.respond({"error": "Use the receiver console to control channels."}, 403)
+            return
+        match = re.fullmatch(r"/api/channels/(\d{1,2})", urlsplit(self.path).path)
+        if not match or not 1 <= int(match[1]) <= SLOTS:
+            self.respond({"error": "Channel not found."}, 404)
+            return
+        try:
+            self.connection.settimeout(4)
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected a channel command.")
+            command = json.loads(self.rfile.read(size))
+            if not isinstance(command, dict):
+                raise ValueError("Expected a channel command.")
+            index = int(match[1]) - 1
+            receiver = self.server.receiver
+            source = command.get("source")
+            action = command.get("action")
+            if source == MONITOR_GROUP:
+                index = receiver.monitor_slot(index)
+            elif source is not None:
+                raise ValueError("This channel group is read-only.")
+            if action == "reset" and source == MONITOR_GROUP:
+                row = receiver.reset_monitor(index)
+            elif action == "release" and source is None:
+                row = receiver.release(index)
+            elif action == "tune" and command.get("mode") in MODES:
+                row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
+            else:
+                raise ValueError("Select a supported receive mode.")
+        except (TypeError, ValueError) as exc:
+            error = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else "Expected a channel command."
+            self.respond({"error": error}, 400)
+        except (RuntimeError, OSError) as exc:
+            self.respond({"error": str(exc)}, 503)
+        else:
+            self.respond(row)
+
+    def audio(self):
+        receiver = self.server.receiver
+        client = queue.Queue(maxsize=96)
+        with receiver.lock:
+            accepted = len(receiver.clients) < 4
+            if accepted:
+                receiver.clients.add(client)
+        if not accepted:
+            self.respond({"error": "The receiver supports four simultaneous listening browsers."}, 429)
+            return
+        self.close_connection = True
+        self.connection.settimeout(4)
+        try:
+            self.begin_audio()
+            while not receiver.done.is_set():
+                try:
+                    block = client.get(timeout=0.8)
+                except queue.Empty:
+                    block = HEADER.pack(0, 0, 0)
+                self.wfile.write(block)
+        except OSError:
+            pass
+        finally:
+            with receiver.lock:
+                receiver.clients.discard(client)
+
+    def begin_audio(self, header=HEADER):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(header.pack(0, 0, 0))
+
+    @staticmethod
+    def join_group(source, group, interface, timeout):
+        address = socket.gethostbyname(group["multicast"])
+        if not ipaddress.IPv4Address(address).is_multicast:
+            raise ValueError("The group address is not IPv4 multicast.")
+        source.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        source.bind((address, 5004))
+        source.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                          socket.inet_aton(address) + socket.inet_aton(interface))
+        source.settimeout(timeout)
+
+    def group_audio(self, group_id, page_text):
+        receiver = self.server.receiver
+        group = next((item for item in receiver.groups if item["id"] == group_id), None)
+        if receiver.demo or group is None:
+            self.respond({"error": "Unknown channel group."}, 404)
+            return
+        if page_text is not None and (not page_text.isascii() or not page_text.isdecimal() or len(page_text) > 4):
+            self.respond({"error": "Unknown channel group or page."}, 404)
+            return
+        start = 0 if page_text is None else int(page_text) * SLOTS
+        channels = group["streams"] if page_text is None else group["streams"][start:start + SLOTS]
+        header = GROUP_HEADER if page_text is None else HEADER
+        if not channels:
+            self.respond({"error": "This group page has no channels."}, 404)
+            return
+        if not self.server.group_slots.acquire(blocking=False):
+            self.respond({"error": "The receiver supports four simultaneous group listeners."}, 429)
+            return
+        monitor = group_id == MONITOR_GROUP and start == 0
+        monitor_count = min(len(channels), SLOTS) if monitor else 0
+        client = queue.Queue(maxsize=96) if monitor else None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source:
+                interface = group.get("interface", "127.0.0.1")
+                try:
+                    self.join_group(source, group, interface, 0.04 if monitor else 0.8)
+                    joined = True
+                except (OSError, ValueError):
+                    if not monitor:
+                        self.respond({"error": "Could not join this group's PCM multicast."}, 503)
+                        return
+                    joined = False
+                if monitor:
+                    with receiver.lock:
+                        receiver.monitor_clients.add(client)
+                mapping = {channel["ssrc"]: i + 1 for i, channel in enumerate(channels)}
+                self.close_connection = True
+                self.connection.settimeout(4)
+                self.begin_audio(header)
+                last_write = time.monotonic()
+                while not receiver.done.is_set():
+                    if monitor and self.write_monitor_audio(receiver, client, monitor_count, header, 0 if joined else 0.25):
+                        last_write = time.monotonic()
+                    try:
+                        packet, sender = source.recvfrom(8192) if joined else (b"", ("", 0))
+                    except socket.timeout:
+                        packet = b""
+                        sender = ("", 0)
+                    decoded = rtp_pcm(packet)
+                    if decoded and (interface != "127.0.0.1" or sender[0] == interface):
+                        ssrc, _, pcm = decoded
+                        channel = mapping.get(ssrc)
+                        if channel is not None and (channel > monitor_count or receiver.monitor_tuning(channel - 1)[0] is None):
+                            if group["encoding"] == "s16be" or group["channels"] == 2:
+                                data = array.array("h")
+                                data.frombytes(pcm)
+                                if group["encoding"] == "s16be":
+                                    data.byteswap()
+                                if group["channels"] == 2:
+                                    data = array.array("h", ((a + b) // 2 for a, b in zip(data[::2], data[1::2])))
+                                pcm = data.tobytes()
+                            self.wfile.write(header.pack(channel, group["rate"], len(pcm)) + pcm)
+                            last_write = time.monotonic()
+                    if time.monotonic() - last_write > 0.6:
+                        self.wfile.write(header.pack(0, 0, 0))
+                        last_write = time.monotonic()
+        except OSError:
+            pass
+        finally:
+            if monitor:
+                with receiver.lock:
+                    receiver.monitor_clients.discard(client)
+            self.server.group_slots.release()
+
+    def write_monitor_audio(self, receiver, client, count, header, timeout):
+        wrote = False
+        for _ in range(count * 2):
+            try:
+                channel, tuning, rate, pcm = client.get(timeout=timeout)
+            except queue.Empty:
+                break
+            timeout = 0
+            if channel <= count and tuning == receiver.monitor_tuning(channel - 1):
+                self.wfile.write(header.pack(channel, rate, len(pcm)) + pcm)
+                wrote = True
+        return wrote
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="config.json")
+    parser.add_argument("--demo", action="store_true", help="preview controls without radio or audio")
+    args = parser.parse_args()
+    config = json.loads(Path(args.config).read_text())
+    receiver = Receiver(config, Path(config["state_file"]), demo=args.demo)
+    server = ThreadingHTTPServer((config["bind"], config["port"]), Handler)
+    server.receiver = receiver
+    server.hosts = set(config["allowed_hosts"])
+    server.group_slots = threading.BoundedSemaphore(4)
+
+    def shutdown(*_):
+        receiver.done.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+    print(f"KA9Q receiver console listening at http://{config['bind']}:{config['port']}", flush=True)
+    with server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
