@@ -7,6 +7,7 @@
   <title>KA9Q Receiver Console</title>
   <link rel="stylesheet" href="/console.css">
   <script src="/dsp.js" defer></script>
+  <script src="/notch-spectrum.js" defer></script>
   <script src="/console.js" defer></script>
 </head>
 <body>
@@ -19,26 +20,26 @@
         </svg>
         <div><p>KA9Q-RADIO</p><h1>Receiver Console</h1></div>
       </div>
-      <div class="connection"><i></i><span id="connection">Connecting to receiver</span></div>
+      <div class="connection" title="Receiver or connection status. Preview mode has no radio audio."><i></i><span id="connection">Connecting to receiver</span></div>
     </header>
     <section class="master" aria-labelledby="audio-heading">
-      <div><h2 id="audio-heading">Speaker mix</h2><p id="audio-status" role="status">Audio stopped</p></div>
-      <button id="speaker" class="primary" type="button" disabled>Start audio</button>
-      <label class="master-range" for="master-volume">
+      <div><h2 id="audio-heading">Speaker mix</h2><p id="audio-status" role="status" title="Whether this browser is connecting, waiting for audio, playing, or stopped.">Audio stopped</p></div>
+      <button id="speaker" class="primary" type="button" title="Start or stop listening in this browser. Receiver tuning continues." disabled>Start audio</button>
+      <label class="master-range" for="master-volume" title="Overall speaker volume as a percentage.">
         <span>Master volume</span><span id="master-label" aria-hidden="true">45%</span>
-        <input id="master-volume" type="range" min="0" max="100" value="45">
+        <input id="master-volume" type="range" min="0" max="100" value="45" title="Adjust the overall speaker volume.">
       </label>
-      <button id="clear-solo" type="button" disabled>Clear solo</button>
+      <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
     </section>
     <section aria-labelledby="channels-heading">
-      <div class="bank-heading"><h2 id="channels-heading">Channel bank</h2><span id="channel-count" role="status"></span></div>
+      <div class="bank-heading"><h2 id="channels-heading">Channel bank</h2><span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span></div>
       <div class="source-toolbar">
-        <label>Source <select id="group-source"><option value="">Manual tuners</option></select></label>
-        <p id="group-description">Enter a frequency and mode, then press Tune.</p>
+        <label>Source <select id="group-source" title="Choose manual tuners or a group of channels supplied by the receiver."><option value="">Manual tuners</option></select></label>
+        <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
       </div>
       <div id="channels" class="channels"></div>
     </section>
-    <footer>Receive only <span>Shared tuning · Mixer settings are saved in this browser</span></footer>
+    <footer><span title="This console only receives radio signals.">Receive only</span> <span title="Other listeners share the tuned frequencies and modes. Your mixer and processor settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span></footer>
   </main>
 
   <datalist id="volume-ticks">
@@ -51,88 +52,98 @@
       <div class="channel-main">
         <header class="channel-head">
           <div class="channel-identity">
-            <h3>Channel <span class="channel-number"></span></h3>
-            <span class="channel-state">Standby</span>
+            <h3 title="Channel slot number in the selected source.">Channel <span class="channel-number"></span></h3>
+            <span class="channel-state" title="Current tuning state. Waiting for radio indicates a missing recent receiver update.">Standby</span>
           </div>
           <div class="channel-readings">
-            <span class="rf-snr" title="Radio passband SNR">— dB SNR</span>
-            <input class="channel-name" type="text" maxlength="10" placeholder="Name" title="Up to 10 characters. Press Enter to save." autocomplete="off" spellcheck="false" readonly>
+            <span class="rf-snr" title="Radio-reported signal-to-noise ratio in dB for this channel’s passband. A dash means there is no current reading.">— dB SNR</span>
+            <input class="channel-name" type="text" maxlength="10" placeholder="Name" title="Name this channel with up to 10 characters. Press Enter to save it for all listeners." autocomplete="off" spellcheck="false" readonly>
           </div>
-          <p class="channel-name-error" role="status" hidden></p>
-          <div class="meter" aria-hidden="true"><i></i></div>
+          <p class="channel-name-error" role="status" title="Why the channel name could not be saved." hidden></p>
+          <div class="meter" aria-hidden="true" title="Incoming peak audio level before filters, squelch, or mixer settings."><i></i></div>
         </header>
         <form class="tuning">
-          <label>Frequency <span>kHz</span><input class="frequency" type="number" min="100" max="30000" step="0.001" inputmode="decimal" placeholder="8,912" required></label>
-          <label>Mode<select class="mode">
+          <label title="Receive frequency in kilohertz, with up to three decimal places.">Frequency <span>kHz</span><input class="frequency" type="number" min="100" max="30000" step="0.001" inputmode="decimal" placeholder="8,912" required></label>
+          <label title="Choose how the receiver demodulates this channel.">Mode<select class="mode">
             <option value="usb">USB</option><option value="lsb">LSB</option><option value="am">AM</option>
             <option value="sam">SAM</option><option value="cwu">CW-U</option><option value="cwl">CW-L</option>
             <option value="nfm">NFM</option>
           </select></label>
-          <button type="submit" class="tune">Tune</button>
-          <button type="button" class="release" disabled>Release</button>
-          <p class="channel-error" role="status" hidden></p>
+          <button type="submit" class="tune" title="Apply the frequency and mode to this tuner.">Tune</button>
+          <button type="button" class="release" title="Stop listening on this manual tuner and let its radio lease expire." disabled>Release</button>
+          <p class="channel-error" role="status" title="Why the tuning command could not be applied." hidden></p>
         </form>
         <div class="mix-controls">
           <div class="mix-toggles">
-            <button type="button" data-toggle="mute" aria-pressed="false">Mute</button>
-            <button type="button" data-toggle="solo" aria-pressed="false">Solo</button>
+            <button type="button" data-toggle="mute" aria-pressed="false" title="Silence this channel in your speaker mix.">Mute</button>
+            <button type="button" data-toggle="solo" aria-pressed="false" title="Hear only soloed channels. You can solo several at once. Mute still applies.">Solo</button>
           </div>
-          <label class="fader">
+          <label class="fader" title="This channel’s volume setting as a percentage.">
             <span>Volume</span><span class="fader-readout" data-read="volume" aria-hidden="true"></span>
-            <input type="range" data-pref="volume" min="0" max="100" list="volume-ticks">
+            <input type="range" data-pref="volume" min="0" max="100" list="volume-ticks" title="Adjust this channel’s volume in the mix.">
           </label>
-          <label class="fader pan-fader">
+          <label class="fader pan-fader" title="This channel’s stereo position. Center sends it equally to both speakers.">
             <span>Pan</span><span class="fader-readout" data-read="pan" aria-hidden="true"></span>
             <span class="pan-track">
-              <input type="range" data-pref="pan" min="-100" max="100">
+              <input type="range" data-pref="pan" min="-100" max="100" title="Move this channel toward the left or right speaker.">
             </span>
           </label>
         </div>
       </div>
       <div class="processor-buttons" role="group" aria-label="Audio processors">
         <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="sq" aria-pressed="false" aria-label="SQ (Squelch)">SQ</button>
-          <button type="button" class="processor-settings-button" data-settings="sq" aria-label="Squelch settings" title="Squelch settings"><span aria-hidden="true">▾</span></button>
+          <button type="button" class="processor-toggle" data-toggle="sq" aria-pressed="false" aria-label="SQ (Squelch)" title="Toggle automatic muting when no qualifying signal is present.">SQ</button>
+          <button type="button" class="processor-settings-button" data-settings="sq" aria-label="Squelch settings" title="Open this channel’s voice or FM squelch settings."><span aria-hidden="true">▾</span></button>
         </div>
         <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="nb" aria-pressed="false" aria-label="NB (Noise blanker)">NB</button>
-          <button type="button" class="processor-settings-button" data-settings="nb" aria-label="Noise blanker settings" title="Noise blanker settings"><span aria-hidden="true">▾</span></button>
+          <button type="button" class="processor-toggle" data-toggle="nb" aria-pressed="false" aria-label="NB (Noise blanker)" title="Toggle the noise blanker to reduce short clicks and pops.">NB</button>
+          <button type="button" class="processor-settings-button" data-settings="nb" aria-label="Noise blanker settings" title="Adjust noise blanker sensitivity and see how many impulses it repaired."><span aria-hidden="true">▾</span></button>
         </div>
         <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="notch" aria-pressed="false" aria-label="NF (Notch filter)">NF</button>
-          <button type="button" class="processor-settings-button" data-settings="notch" aria-label="Notch filter settings" title="Notch filter settings"><span aria-hidden="true">▾</span></button>
+          <button type="button" class="processor-toggle" data-toggle="notch" aria-pressed="false" aria-label="NF (Notch filter)" title="Toggle the notch filter to suppress a narrow audio tone.">NF</button>
+          <button type="button" class="processor-settings-button" data-settings="notch" aria-label="Notch filter settings" title="Set the notch’s center audio frequency and width."><span aria-hidden="true">▾</span></button>
         </div>
       </div>
       <div class="processor-settings" data-processor="sq" popover="auto" role="group" aria-label="Squelch settings">
         <h4>Squelch</h4>
         <div class="voice-settings">
-          <label>Detector<select data-pref="detector"><option>HYBRID</option><option>VOICE</option><option>SNR</option></select></label>
-          <label class="fader">Threshold <output data-read="threshold"></output><input type="range" data-pref="threshold" min="0" max="100"></label>
-          <label class="fader">Hang <output data-read="hang"></output><input type="range" data-pref="hang" min="0" max="3000" step="50"></label>
-          <label class="fader">Mute depth <output data-read="depth"></output><input type="range" data-pref="depth" min="0" max="80"></label>
-          <label class="fader">Look-ahead <output data-read="delay"></output><input type="range" data-pref="delay" min="0" max="250" step="10"></label>
-          <label class="check"><input type="checkbox" data-pref="rejectTone"> Reject tones</label>
-          <label class="check"><input type="checkbox" data-pref="rejectImpulse"> Reject impulses</label>
+          <label title="HYBRID combines signal level and speech cues. VOICE uses speech cues. SNR uses audio level above the estimated noise floor.">Detector<select data-pref="detector"><option>HYBRID</option><option>VOICE</option><option>SNR</option></select></label>
+          <label class="fader" title="Minimum detector score needed to open squelch. Higher settings are harder to open.">Threshold <output data-read="threshold"></output><input type="range" data-pref="threshold" min="0" max="100"></label>
+          <label class="fader" title="How long squelch stays open after the signal drops, in milliseconds.">Hang <output data-read="hang"></output><input type="range" data-pref="hang" min="0" max="3000" step="50"></label>
+          <label class="fader" title="How much the audio is reduced when squelch is closed, in dB.">Mute depth <output data-read="depth"></output><input type="range" data-pref="depth" min="0" max="80"></label>
+          <label class="fader" title="Delay playback so the gate can open in time for the start of a transmission.">Look-ahead <output data-read="delay"></output><input type="range" data-pref="delay" min="0" max="250" step="10"></label>
+          <label class="check" title="Keep steady tones from opening the squelch gate."><input type="checkbox" data-pref="rejectTone"> Reject tones</label>
+          <label class="check" title="Keep short noise spikes from opening the squelch gate."><input type="checkbox" data-pref="rejectImpulse"> Reject impulses</label>
         </div>
         <div class="fm-settings" hidden>
-          <label class="fader">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
-          <label class="check"><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
+          <label class="fader" title="Radio-reported SNR in dB needed to open FM squelch. Audio passes through when the receiver supplies no current SNR.">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
+          <label class="check" title="Temporarily bypass FM squelch so you can listen below the threshold."><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
         </div>
         <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, and NFM.</p>
       </div>
       <div class="processor-settings" data-processor="nb" popover="auto" role="group" aria-label="Noise blanker settings">
         <h4>Noise blanker</h4>
         <div class="nb-settings" hidden>
-          <label class="fader">NB sensitivity <output data-read="sensitivity"></output><input type="range" data-pref="sensitivity" min="1" max="100"></label>
-          <p class="repair-count">0 impulses repaired</p>
+          <label class="fader" title="Higher sensitivity lets the blanker detect and repair smaller noise spikes.">NB sensitivity <output data-read="sensitivity"></output><input type="range" data-pref="sensitivity" min="1" max="100"></label>
+          <p class="repair-count" title="Number of short audio impulses repaired by this channel’s noise blanker since it last reset.">0 impulses repaired</p>
         </div>
         <p class="processor-note nb-note" hidden>Available in AM, SAM, USB, and LSB.</p>
       </div>
-      <div class="processor-settings" data-processor="notch" popover="auto" role="group" aria-label="Notch filter settings">
+      <div class="processor-settings notch-panel" data-processor="notch" popover="auto" role="group" aria-label="Notch filter settings">
         <h4>Notch filter</h4>
-        <div class="notch-settings" hidden>
-          <label class="fader">Audio frequency <output data-read="notchFrequency"></output><input type="range" data-pref="notchFrequency" min="20" max="5000" step="1"></label>
-          <label class="fader">Notch width <output data-read="notchWidth"></output><input type="range" data-pref="notchWidth" min="5" max="500" step="1"></label>
+        <div class="notch-content" hidden>
+          <div class="notch-settings">
+            <label class="fader" title="Manually set the notch to an audio pitch. Moving this slider clears any RF lock.">Manual audio <output data-read="notchFrequency"></output><input type="range" data-pref="notchFrequency" min="20" max="5000" step="1"></label>
+            <label class="fader" title="Width of the rejected audio band in hertz. A narrower notch removes less nearby audio.">Notch width <output data-read="notchWidth"></output><input type="range" data-pref="notchWidth" min="5" max="500" step="1"></label>
+            <p class="processor-note notch-lock" title="The notch stays at this RF frequency when you retune." hidden></p>
+            <button type="button" class="sideband-toggle" aria-pressed="false">Both sidebands</button>
+            <p class="processor-note passband-feedback" role="status" hidden></p>
+          </div>
+          <figure class="notch-spectrum">
+            <figcaption title="Radio spectrum from 5 kHz below to 5 kHz above the tuned frequency. The shaded area is the receive passband.">RF spectrum · offset in kHz</figcaption>
+            <canvas role="img" aria-label="Live radio spectrum, plus or minus 5 kilohertz. Use the audio frequency slider to set an audio notch by keyboard." title="Click either side to lock the notch to that RF frequency. The notch is active inside the shaded passband."></canvas>
+            <p class="spectrum-status" role="status"></p>
+          </figure>
         </div>
         <p class="processor-note notch-note" hidden>Available in USB, LSB, CW-U, and CW-L.</p>
       </div>

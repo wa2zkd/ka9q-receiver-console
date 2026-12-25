@@ -208,6 +208,21 @@ class VoiceSquelch {
   }
 }
 
+function notchAudioFrequency(band, offsetHz, minHz, maxHz) {
+  if (!band || !Number.isFinite(offsetHz) || offsetHz < band.lowHz || offsetHz > band.highHz) return null;
+  // radiod shifts the signal before folding both sides into real mono PCM.
+  const center = Math.round(Math.abs(offsetHz + band.shiftHz));
+  return center >= minHz && center <= maxHz && center < band.sampleRate / 2 ? center : null;
+}
+
+function channelNotchCenter(prefs, radio, band, rate) {
+  if (!prefs.notch || !NOTCH_MODES.has(radio.mode)) return null;
+  const center = Number.isFinite(prefs.notchRfHz)
+    ? notchAudioFrequency(band, prefs.notchRfHz - radio.hz, 1, rate / 2)
+    : prefs.notchFrequency;
+  return center > 0 && center < rate / 2 ? center : null;
+}
+
 class ChannelDSP {
   constructor(rate) {
     this.rate = rate;
@@ -220,10 +235,9 @@ class ChannelDSP {
     this.repaired = 0;
   }
 
-  process(samples, prefs, radio) {
+  process(samples, prefs, radio, band = null) {
     const voice = VOICE_MODES.has(radio.mode);
-    const notchCenter = NOTCH_MODES.has(radio.mode) && prefs.notch &&
-      prefs.notchFrequency > 0 && prefs.notchFrequency < this.rate / 2 ? prefs.notchFrequency : null;
+    const notchCenter = channelNotchCenter(prefs, radio, band, this.rate);
     const notchWidth = Math.max(5, Math.min(500, prefs.notchWidth));
     this.notch.process(samples, notchCenter, notchWidth);
     const config = `${radio.hz}/${radio.mode}/${prefs.sq}/${prefs.detector}/${prefs.nb}`;
@@ -269,4 +283,5 @@ class ChannelDSP {
 }
 
 if (typeof module === "object")
-  module.exports = {BiquadNotch, NotchStage, NoiseBlanker, VoiceSquelch, ChannelDSP};
+  module.exports = {BiquadNotch, NotchStage, NoiseBlanker, VoiceSquelch, ChannelDSP,
+    notchAudioFrequency, channelNotchCenter};

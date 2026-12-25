@@ -18,6 +18,10 @@ The channel volume slider has marks at 25% intervals. The pan bar is solid at ce
 
 Toggle **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) directly on each channel. The arrow beside each button opens its settings. **SQ** is amber when enabled and green when the gate opens during playback. AM, SAM, USB, and LSB have HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR, so their browser gate passes audio through. USB, LSB, CW-U, and CW-L support an audio-frequency notch with adjustable center frequency and width. All three processors start off, and their settings are saved per channel in the browser.
 
+The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
+
+In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
+
 ## Add a group
 
 Set `radiod_config` to the path of your active radiod configuration file to load its groups. The console reads named sections that contain frequencies and publish signed 16-bit PCM at 12, 24, or 48 ksps. It checks for changes while the browser is open. When your new radiod section is running, choose it in **Source**. Use a distinct multicast group name, specify the mode and sample rate, and provide a `freq` list. A group with TTL 0 works on this same host.

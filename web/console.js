@@ -8,7 +8,7 @@ const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
   rejectTone: true, rejectImpulse: true, sensitivity: 50, notchFrequency: 1000, notchWidth: 30,
-  fmThreshold: 8, monitor: false};
+  notchRfHz: null, fmThreshold: 8, monitor: false};
 let storage = {};
 let preferredSource = MONITOR_GROUP;
 let radioReady = false, demo = false, player = null, heardAudio = false;
@@ -62,14 +62,72 @@ function updateSquelchStatus(card, mode) {
   else if (enabled) status = playing && dsp.status !== "SQ off" ? dsp.status : "Waiting for audio";
   sqButton.dataset.state = !enabled || monitor ? "off" : open ? "open" : "waiting";
   if (sqButton.getAttribute("aria-description") !== status) {
-    sqButton.title = `Squelch: ${status}`;
+    sqButton.title = supported
+      ? `Squelch (${status}). Toggle automatic muting. Amber means enabled and waiting or muted. Green means the gate is open during playback.`
+      : status;
     sqButton.setAttribute("aria-description", status);
   }
 }
 
+function radioSpectrumTarget(card) {
+  const {radio} = card;
+  if (demo || !radioReady || !radio?.active || card.busy || !NOTCH_MODES.has(radio.mode)) return {};
+  const query = new URLSearchParams({source: radio.source || ""});
+  const url = `/api/spectrum/${card.id}?${query}`;
+  return {url, centerHz: radio.hz, mode: radio.mode, key: `${url}/${radio.hz}/${radio.mode}`};
+}
+
+function spectrumTarget(card) {
+  const {el, radio} = card;
+  const mode = el.querySelector(".mode").value;
+  if (!NOTCH_MODES.has(mode)) return {message: "Spectrum is unavailable in the selected mode."};
+  if (demo) return {message: "Live spectrum is unavailable in demo mode."};
+  if (!radioReady) return {message: "Waiting for the receiver console."};
+  if (!radio?.active || card.busy || radio.mode !== mode ||
+      (card.dirty && Math.round(Number(el.querySelector(".frequency").value) * 1000) !== radio.hz))
+    return {message: "Tune the selected frequency and mode to see the live spectrum."};
+  return radioSpectrumTarget(card);
+}
+
+function currentNotchBand(card) {
+  return card.notchBand && performance.now() - card.notchBand.received < 6500 ? card.notchBand.band : null;
+}
+
+function rememberNotchBand(card, frame, key) {
+  const target = radioSpectrumTarget(card);
+  if (target.key !== key || frame.centerHz !== target.centerHz || frame.mode !== target.mode) return;
+  card.notchBand = {key, band: frame.passband, received: performance.now()};
+  processingUI(card);
+}
+
+async function refreshNotchBand(card) {
+  if (!card.mix.notch || !Number.isFinite(card.mix.notchRfHz)) return;
+  const target = radioSpectrumTarget(card);
+  if (!target.url || card.bandRequest || card.spectrum.view?.key === target.key ||
+      (card.notchBand?.key === target.key && performance.now() - card.notchBand.received < 2300)) return;
+  const controller = new AbortController();
+  card.bandRequest = controller;
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
+    const response = await fetch(`${target.url}&view=passband`, {signal, cache: "no-store"});
+    if (response.ok) rememberNotchBand(card, await response.json(), target.key);
+  } catch {
+    // Let stale edges expire if the receiver drops out.
+  } finally {
+    if (card.bandRequest === controller) card.bandRequest = null;
+  }
+}
+
+function clearNotchBand(card) {
+  card.bandRequest?.abort();
+  card.bandRequest = null;
+  card.notchBand = null;
+}
+
 function processingUI(card) {
-  const mode = card.radio?.active ? card.radio.mode : card.el.querySelector(".mode").value;
-  const voice = VOICE_MODES.has(mode), notch = NOTCH_MODES.has(mode), fm = mode === "nfm";
+  const selectedMode = card.el.querySelector(".mode").value;
+  const mode = card.radio?.active ? card.radio.mode : selectedMode;
+  const voice = VOICE_MODES.has(mode), notch = NOTCH_MODES.has(selectedMode), fm = mode === "nfm";
   const {el, mix, dsp, sqButton, nbButton, notchButton, repairCount} = card;
   sqButton.disabled = !voice && !fm;
   nbButton.disabled = !voice;
@@ -77,20 +135,39 @@ function processingUI(card) {
   el.querySelector(".voice-settings").hidden = !voice;
   el.querySelector(".fm-settings").hidden = !fm;
   el.querySelector(".nb-settings").hidden = !voice;
-  el.querySelector(".notch-settings").hidden = !notch;
+  el.querySelector(".notch-content").hidden = !notch;
   el.querySelector(".sq-note").hidden = voice || fm;
   el.querySelector(".nb-note").hidden = voice;
   el.querySelector(".notch-note").hidden = notch;
   nbButton.dataset.state = voice && mix.nb ? "on" : "off";
-  const nbStatus = !voice ? "Unavailable in this mode" : mix.nb ? "On" : "Off";
-  nbButton.title = `Noise blanker: ${nbStatus}`;
+  const nbStatus = !voice ? "Available in AM, SAM, USB, and LSB." : mix.nb ? "On" : "Off";
+  nbButton.title = voice ? `Noise blanker (${nbStatus}). Toggle reduction of short clicks and pops.` : nbStatus;
   nbButton.setAttribute("aria-description", nbStatus);
-  notchButton.dataset.state = notch && mix.notch ? "on" : "off";
-  const notchStatus = !notch ? "Unavailable in this mode" : mix.notch ? `${mix.notchFrequency} Hz` : "Off";
-  notchButton.title = `Notch filter: ${notchStatus}`;
+  const locked = Number.isFinite(mix.notchRfHz);
+  const band = currentNotchBand(card);
+  const rfAudio = locked ? notchAudioFrequency(band, mix.notchRfHz - card.radio?.hz, 1, Infinity) : null;
+  const rfLabel = locked ? `${(mix.notchRfHz / 1000).toFixed(3)} kHz RF` : "";
+  notchButton.dataset.state = !notch || !mix.notch ? "off" : locked && rfAudio === null ? "standby" : "on";
+  const notchStatus = !notch ? "Available in USB, LSB, CW-U, and CW-L." : !mix.notch ? "Off" :
+    locked ? `${rfLabel} · ${rfAudio === null ? "Standby" : "Active"}` : `${mix.notchFrequency} Hz audio`;
+  notchButton.title = notch ? `Notch filter (${notchStatus}). Toggle suppression of a narrow audio tone.` : notchStatus;
   notchButton.setAttribute("aria-description", notchStatus);
+  const lockNote = el.querySelector(".notch-lock");
+  lockNote.hidden = !locked;
+  if (locked) lockNote.textContent = `RF lock ${rfLabel} · ${rfAudio === null ? "Standby" : `${rfAudio} Hz audio`}`;
+  const sidebands = el.querySelector(".sideband-toggle");
+  const ssb = selectedMode === "usb" || selectedMode === "lsb";
+  const adjustable = Boolean(card.radio && (!card.radio.source || card.radio.saved));
+  const wide = Boolean(card.radio?.sidebandOriginal);
+  sidebands.hidden = !ssb;
+  sidebands.disabled = !adjustable || !spectrumTarget(card).url;
+  sidebands.setAttribute("aria-pressed", String(wide));
+  sidebands.textContent = wide ? "Restore passband" : "Both sidebands";
+  sidebands.title = !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to widen its passband." :
+    wide ? "Restore the original receive passband." : "Receive from −5 to +5 kHz without changing the tuned frequency or mode.";
   repairCount.textContent = `${dsp?.repaired || 0} impulses repaired`;
   updateSquelchStatus(card, mode);
+  card.spectrum.sync();
 }
 
 function applyMix() {
@@ -182,14 +259,18 @@ function syncCard(card, data) {
   el.classList.toggle("is-linked", readOnly);
   tune.hidden = release.hidden = readOnly;
   tune.textContent = data.editable ? "Tune & save" : "Tune";
+  tune.title = data.editable ? "Apply this frequency and mode and save them in MONITOR." :
+    "Apply the frequency and mode to this tuner.";
   tune.disabled = readOnly || card.busy || !radioReady;
   release.textContent = data.editable ? "Default" : "Release";
-  release.title = data.editable ? "Restore the radiod frequency and mode" : "";
+  release.title = data.editable ? "Clear the saved override and restore the receiver’s configured frequency and mode." :
+    "Stop listening on this manual tuner and let its radio lease expire.";
   release.disabled = readOnly || card.busy || !radioReady || (data.editable ? !data.saved : !data.active);
   if (changed) {
     card.used = 0;
     card.next = 0;
     card.dsp = null;
+    clearNotchBand(card);
     card.level = 0;
     for (const node of card.nodes) node.stop();
     card.nodes.clear();
@@ -201,25 +282,28 @@ async function command(card, action) {
   if ((group && !card.radio?.editable) || card.busy || !radioReady) return;
   const source = group?.id;
   const view = card.radio.source;
-  const error = card.el.querySelector(".channel-error");
+  const changingPassband = action === "passband";
+  const error = card.el.querySelector(changingPassband ? ".passband-feedback" : ".channel-error");
   error.hidden = true;
   card.busy = true;
   syncCard(card, card.radio);
   try {
     const request = {action, frequency: card.el.querySelector(".frequency").value,
       mode: card.el.querySelector(".mode").value};
+    if (changingPassband) request.wide = !card.radio.sidebandOriginal;
     if (source) request.source = source;
     const response = await fetch(`/api/channels/${card.id}`, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    if (card.radio.source === view) {
+    if (card.radio.source === view && !changingPassband) {
       card.dirty = false;
       card.refreshInputs = true;
     }
     const rows = source ? bank.monitor : bank.channels;
     rows[card.id - 1] = result;
+    if (changingPassband && card.radio.source === view) clearNotchBand(card);
   } catch (problem) {
     if (card.radio.source === view) {
       error.textContent = problem.message;
@@ -248,6 +332,17 @@ function createCard(id) {
     panel.id = `channel-${id}-${key}-settings`;
     button.setAttribute("popovertarget", panel.id);
   }
+  card.spectrum = new NotchSpectrum(el.querySelector(".notch-panel"), () => spectrumTarget(card),
+    () => ({enabled: mix.notch, center: mix.notchFrequency, width: mix.notchWidth, rfHz: mix.notchRfHz}),
+    rfHz => {
+      mix.notch = true;
+      mix.notchRfHz = rfHz;
+      saveMix(card);
+      readouts(card);
+      processingUI(card);
+    },
+    (frame, key) => rememberNotchBand(card, frame, key));
+  el.querySelector(".sideband-toggle").addEventListener("click", () => void command(card, "passband"));
   nameInput.setAttribute("aria-label", `Name for channel ${number}`);
   nameInput.addEventListener("input", () => { card.nameDirty = true; });
   nameInput.addEventListener("change", () => void saveName(card));
@@ -272,6 +367,7 @@ function createCard(id) {
     input.addEventListener("input", () => {
       mix[key] = input.type === "checkbox" ? input.checked :
         input.type === "range" || input.type === "number" ? Number(input.value) : input.value;
+      if (key === "notchFrequency") mix.notchRfHz = null;
       saveMix(card);
       readouts(card);
       processingUI(card);
@@ -298,7 +394,12 @@ function createCard(id) {
 }
 
 function resizeBank(count) {
-  while (cards.length > count) cards.pop().el.remove();
+  while (cards.length > count) {
+    const card = cards.pop();
+    card.spectrum.stop();
+    clearNotchBand(card);
+    card.el.remove();
+  }
   if (cards.length === count) return;
   const added = document.createDocumentFragment();
   while (cards.length < count) {
@@ -330,7 +431,7 @@ function schedule(card, rate, bytes) {
     let peak = 0;
     for (const sample of card.buffer) peak = Math.max(Math.abs(sample), peak);
     card.level = clip(1 + 20 * Math.log10(Math.max(0.00001, peak)) / 55);
-    card.dsp.process(card.buffer, card.mix, card.radio);
+    card.dsp.process(card.buffer, card.mix, card.radio, currentNotchBand(card));
     const audio = context.createBuffer(1, card.buffer.length, rate);
     audio.copyToChannel(card.buffer, 0);
     const node = context.createBufferSource();
@@ -495,6 +596,7 @@ async function refresh() {
     find("speaker").disabled = demo;
     updateSources();
     renderBank();
+    for (const card of cards) void refreshNotchBand(card);
   } catch {
     radioReady = false;
     document.body.classList.remove("connected");
@@ -532,6 +634,15 @@ setInterval(() => {
       card.repairCount.textContent = `${card.dsp?.repaired || 0} impulses repaired`;
   }
 }, 160);
-window.addEventListener("pagehide", () => { if (player) stopAudio(); });
+document.addEventListener("visibilitychange", () => {
+  for (const card of cards) card.spectrum.sync();
+});
+window.addEventListener("pagehide", () => {
+  for (const card of cards) {
+    card.spectrum.stop();
+    clearNotchBand(card);
+  }
+  if (player) stopAudio();
+});
 applyMix();
 void refresh();

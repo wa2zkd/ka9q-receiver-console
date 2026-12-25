@@ -17,11 +17,13 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from groups import read_groups
+from spectrum import NOTCH_MODES, RadioSpectrum
 
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
@@ -32,6 +34,7 @@ MONITOR_GROUP = "radio:MONITOR"
 LIFETIME = 1200
 HEADER = struct.Struct("!BHH")
 GROUP_HEADER = struct.Struct("!IHH")
+WIDE_SIDEBANDS = (-5000, 5000)
 
 
 def write_state(path, data):
@@ -89,6 +92,7 @@ class Receiver:
         self.clients = set()
         self.monitor_clients = set()
         self.ssrc_base = 1_500_000_000 + 32 * secrets.randbelow(10_000_000)
+        self.spectrum = RadioSpectrum(config["radio"])
         self.groups = read_groups(config)
         self.next_group_scan = time.monotonic() + 3
         self.last_command = [0.0] * (2 * SLOTS)
@@ -184,7 +188,7 @@ class Receiver:
             self.names = names
         return {"name": name}
 
-    def command(self, index, hz, mode, apply):
+    def command(self, index, hz, mode, apply, edges=None):
         self.last_command[index] = time.monotonic()
         if self.demo:
             return None
@@ -194,6 +198,8 @@ class Receiver:
             options.extend(["--frequency", f"{hz // 1000}k{hz % 1000:03}", "--mode", mode,
                             "--destination", self.config["audio_group"], "--channels", "1",
                             "--samprate", str(MODES[mode]), "--encoding", "s16le", "--lifetime", str(LIFETIME)])
+        if edges is not None:
+            options.extend((f"--low={edges[0]}", f"--high={edges[1]}"))
         try:
             result = subprocess.run(options, capture_output=True, text=True, timeout=2.5, check=True)
         except (OSError, subprocess.SubprocessError):
@@ -204,6 +210,10 @@ class Receiver:
                     rf"^Destination socket: {re.escape(self.config['audio_group'])}:5004$"]
         if not all(re.search(pattern, reply, re.M) for pattern in expected):
             raise RuntimeError("Radiod did not confirm the requested frequency, mode, and PCM format.")
+        if edges is not None:
+            match = re.search(r"^Passband (-?\d+(?:\.\d+)?) Hz to (-?\d+(?:\.\d+)?) Hz", reply, re.M)
+            if not match or any(abs(float(value) - edge) > 0.06 for value, edge in zip(match.groups(), edges)):
+                raise RuntimeError("Radiod did not confirm the requested passband.")
         if apply and mode == "nfm":
             self.open_native_fm_squelch(index)
         match = re.search(r"^SNR (\S+) dB$", reply, re.M)
@@ -235,12 +245,44 @@ class Receiver:
                 with self.lock:
                     row.update(hz=hz, mode=mode, active=True, snr=snr, updated=time.time())
                     self.save(monitor=index >= SLOTS)
+                    row.pop("sidebandOriginal", None)
                     return dict(row)
             except (OSError, RuntimeError):
                 with self.lock:
                     row.update(previous, snr=None, updated=None)
                     self.last_command[index] = 0.0
                 raise
+
+    def set_sidebands(self, index, hz, mode, wide):
+        if self.demo:
+            raise ValueError("The live passband cannot be changed in demo mode.")
+        if type(wide) is not bool or mode not in ("usb", "lsb"):
+            raise ValueError("Select USB or LSB to change the receive passband.")
+        with self.slot_locks[index]:
+            with self.lock:
+                row = self.tuners[index]
+                if not row["active"] or (row["hz"], row["mode"]) != (hz, mode):
+                    raise ValueError("Tune or save this channel first.")
+                if not row["updated"] or time.time() - row["updated"] > 7:
+                    raise RuntimeError("Waiting for the radio to confirm tuning.")
+                original = row.get("sidebandOriginal")
+                if wide == (original is not None):
+                    return dict(row)
+            if wide:
+                frame = self.spectrum.snapshot(hz, mode, self.ssrc_base + index, include_spectrum=False)
+                band = frame["passband"]
+                if not band:
+                    raise RuntimeError("The receiver has not confirmed this channel’s passband.")
+                original = (band["lowHz"], band["highHz"])
+            edges = WIDE_SIDEBANDS if wide else original
+            snr = self.command(index, hz, mode, apply=False, edges=edges)
+            with self.lock:
+                row.update(snr=snr, updated=time.time())
+                if wide:
+                    row["sidebandOriginal"] = original
+                else:
+                    row.pop("sidebandOriginal", None)
+                return dict(row)
 
     def reset_monitor(self, index):
         with self.slot_locks[index], self.lock:
@@ -252,6 +294,7 @@ class Receiver:
             except OSError:
                 row.update(previous)
                 raise
+            row.pop("sidebandOriginal", None)
             return dict(row)
 
     def monitor_slot(self, index):
@@ -266,9 +309,41 @@ class Receiver:
             row = self.monitor[index]
             return row["hz"], row["mode"]
 
+    def spectrum_target(self, channel, source):
+        """Resolve an existing audio slot. The browser cannot supply a radio command."""
+        index = channel - 1
+        with self.lock:
+            if not source:
+                if not 0 <= index < len(self.bank):
+                    raise ValueError("This channel is unavailable.")
+                row = self.bank[index]
+                audio_ssrc, linked = self.ssrc_base + index, False
+            else:
+                group = next((item for item in self.groups if item["id"] == source), None)
+                if not group or not 0 <= index < len(group["streams"]):
+                    raise ValueError("This channel is unavailable.")
+                if source == MONITOR_GROUP and index < SLOTS and self.monitor[index]["hz"] is not None:
+                    row = self.monitor[index]
+                    audio_ssrc, linked = self.ssrc_base + SLOTS + index, False
+                else:
+                    stream = group["streams"][index]
+                    row = {"hz": stream["hz"], "mode": group["mode"], "active": True}
+                    # Additional PCM groups may come from a different radio.
+                    audio_ssrc = stream["ssrc"] if source.startswith("radio:") else None
+                    linked = True
+            hz, mode = row["hz"], row["mode"]
+            if not row["active"] or type(hz) is not int or hz < 5_000 or hz > 100_000_000:
+                raise ValueError("Tune this channel to see its RF spectrum.")
+            if mode not in NOTCH_MODES:
+                raise ValueError("The notch spectrum is available in USB, LSB, CW-U, and CW-L.")
+            if not linked and (not row["updated"] or time.time() - row["updated"] > 7):
+                raise RuntimeError("Waiting for the radio to confirm tuning.")
+            return hz, mode, audio_ssrc, linked
+
     def release(self, index):
         with self.slot_locks[index], self.lock:
             self.bank[index].update(active=False, snr=None, updated=None)
+            self.bank[index].pop("sidebandOriginal", None)
             return dict(self.bank[index])
 
     def renew(self):
@@ -282,13 +357,14 @@ class Receiver:
                     continue
                 try:
                     if row["active"]:
+                        edges = WIDE_SIDEBANDS if "sidebandOriginal" in row else None
                         if row["updated"] is None:
-                            snr = self.command(index, row["hz"], row["mode"], apply=True)
+                            snr = self.command(index, row["hz"], row["mode"], apply=True, edges=edges)
                         else:
                             try:
                                 snr = self.command(index, row["hz"], row["mode"], apply=False)
                             except RuntimeError:
-                                snr = self.command(index, row["hz"], row["mode"], apply=True)
+                                snr = self.command(index, row["hz"], row["mode"], apply=True, edges=edges)
                         with self.lock:
                             row.update(snr=snr, updated=time.time())
                 except RuntimeError:
@@ -373,26 +449,52 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted():
             self.respond({"error": "Open the receiver console at its configured LAN address."}, 403)
             return
-        path = urlsplit(self.path).path
+        request = urlsplit(self.path)
+        path = request.path
         if path == "/api/status":
             self.respond(self.server.receiver.status())
         elif path == "/api/audio":
-            query = parse_qs(urlsplit(self.path).query)
+            query = parse_qs(request.query)
             group_id = query.get("group", [None])[0]
             if group_id is None:
                 self.audio()
             else:
                 full_group = query.get("layout", [""])[0] == "full"
                 self.group_audio(group_id, None if full_group else query.get("page", ["0"])[0])
+        elif match := re.fullmatch(r"/api/spectrum/([1-9]\d{0,5})", path):
+            query = parse_qs(request.query)
+            source = query.get("source", [""])[0]
+            include_spectrum = query.get("view", [""])[0] != "passband"
+            # A browser closes its outstanding request when the NF panel closes.
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.spectrum(int(match[1]), source, include_spectrum)
         else:
             asset = {"/": ("index.html", "text/html"), "/console.css": ("console.css", "text/css"),
-                     "/console.js": ("console.js", "text/javascript"), "/dsp.js": ("dsp.js", "text/javascript")}.get(path)
+                     "/console.js": ("console.js", "text/javascript"), "/dsp.js": ("dsp.js", "text/javascript"),
+                     "/notch-spectrum.js": ("notch-spectrum.js", "text/javascript")}.get(path)
             if asset:
                 self.send((WEB / asset[0]).read_bytes(), asset[1] + "; charset=utf-8")
             elif path == "/favicon.ico":
                 self.send(b"", "image/x-icon", 204)
             else:
                 self.respond({"error": "Not found."}, 404)
+
+    def spectrum(self, channel, source, include_spectrum):
+        receiver = self.server.receiver
+        if receiver.demo:
+            self.respond({"error": "Live spectrum is unavailable in demo mode."}, 503)
+            return
+        try:
+            target = receiver.spectrum_target(channel, source)
+            frame = receiver.spectrum.snapshot(*target, include_spectrum=include_spectrum)
+        except ValueError as exc:
+            self.respond({"error": str(exc)}, 400)
+        except RuntimeError as exc:
+            self.respond({"error": str(exc)}, 503)
+        except OSError:
+            self.respond({"error": "Could not connect to the radiod spectrum feed."}, 503)
+        else:
+            self.respond(frame)
 
     def do_POST(self):
         if not self.trusted(post=True):
@@ -429,6 +531,9 @@ class Handler(BaseHTTPRequestHandler):
                     row = receiver.release(index)
                 elif action == "tune" and command.get("mode") in MODES:
                     row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
+                elif action == "passband":
+                    row = receiver.set_sidebands(index, frequency_hz(command.get("frequency")),
+                                                 command.get("mode"), command.get("wide"))
                 else:
                     raise ValueError("Select a supported receive mode.")
         except (TypeError, ValueError) as exc:
