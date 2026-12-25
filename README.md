@@ -16,7 +16,7 @@ Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**,
 
 The channel volume slider has marks at 25% intervals. The pan bar is solid at center and fades toward the quieter side as you move the slider.
 
-Open **SQ / NB** on any channel. AM, SAM, USB, and LSB have independent HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for browser squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR in the console, so their browser gate passes audio through. CW bypasses these voice processors. Both SQ and NB start off.
+Toggle **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) directly on each channel. The arrow beside each button opens its settings. **SQ** is amber when enabled and green when the gate opens during playback. AM, SAM, USB, and LSB have HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR, so their browser gate passes audio through. USB, LSB, CW-U, and CW-L support an audio-frequency notch with adjustable center frequency and width. All three processors start off, and their settings are saved per channel in the browser.
 
 ## Add a group
 
@@ -54,4 +54,4 @@ To preview the interface locally without a radio, run `python3 console.py --demo
 
 ## License
 
-The console is distributed under [GPL version 3](LICENSE). The voice squelch and noise blanker were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web/blob/9835eb410a27ca0b82b52f2fe46d9e560ccc1a3c/html/lr.js).
+The console is distributed under [GPL version 3](LICENSE). The voice squelch, noise blanker, and notch filter were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web).

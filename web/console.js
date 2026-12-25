@@ -5,9 +5,10 @@ const cards = [];
 const MONITOR_GROUP = "radio:MONITOR";
 const SOURCE_SETTING = "ka9q-channel-bank-source";
 const template = find("channel-template");
-const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false,
+const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
-  rejectTone: true, rejectImpulse: true, sensitivity: 50, fmThreshold: 8, monitor: false};
+  rejectTone: true, rejectImpulse: true, sensitivity: 50, notchFrequency: 1000, notchWidth: 30,
+  fmThreshold: 8, monitor: false};
 let storage = {};
 let preferredSource = MONITOR_GROUP;
 let radioReady = false, demo = false, player = null, heardAudio = false;
@@ -26,7 +27,8 @@ function saveMix(card) {
 
 function readouts(card) {
   const values = card.mix;
-  const units = {volume: "%", hang: " ms", depth: " dB", delay: " ms", fmThreshold: " dB"};
+  const units = {volume: "%", hang: " ms", depth: " dB", delay: " ms", notchFrequency: " Hz",
+    notchWidth: " Hz", fmThreshold: " dB"};
   for (const output of card.el.querySelectorAll("[data-read]")) {
     const key = output.dataset.read;
     const value = values[key];
@@ -45,22 +47,50 @@ function readouts(card) {
   pan.style.setProperty("--pan-right", (right / peak).toFixed(3));
 }
 
+function updateSquelchStatus(card, mode) {
+  const {mix, dsp, sqButton} = card;
+  const fm = mode === "nfm";
+  const supported = fm || VOICE_MODES.has(mode);
+  const enabled = supported && mix.sq;
+  const monitor = enabled && fm && mix.monitor;
+  const playing = dsp && card.radio?.active && player?.context.state === "running" &&
+    card.next > player.context.currentTime;
+  const open = playing && (fm ? dsp.fmOpen : dsp.voice?.gate);
+  let status = "Off";
+  if (!supported) status = "Available in AM, SAM, USB, LSB, and NFM.";
+  else if (monitor) status = "Monitor";
+  else if (enabled) status = playing && dsp.status !== "SQ off" ? dsp.status : "Waiting for audio";
+  sqButton.dataset.state = !enabled || monitor ? "off" : open ? "open" : "waiting";
+  if (sqButton.getAttribute("aria-description") !== status) {
+    sqButton.title = `Squelch: ${status}`;
+    sqButton.setAttribute("aria-description", status);
+  }
+}
+
 function processingUI(card) {
   const mode = card.radio?.active ? card.radio.mode : card.el.querySelector(".mode").value;
-  const voice = VOICE_MODES.has(mode), fm = mode === "nfm";
-  const {el, mix, dsp} = card;
-  el.querySelector("[data-pref=sq]").disabled = !voice && !fm;
-  el.querySelector("[data-pref=nb]").disabled = !voice;
-  el.querySelector(".voice-settings").hidden = !(voice && mix.sq);
-  el.querySelector(".fm-settings").hidden = !(fm && mix.sq);
-  el.querySelector(".nb-settings").hidden = !(voice && mix.nb);
-  const status = [];
-  if ((voice || fm) && mix.sq) status.push(dsp && player && card.radio?.active ? `SQ ${dsp.status}` : "SQ on");
-  if (voice && mix.nb) status.push("NB on");
-  el.querySelector(".processor-status").textContent = status.join(" · ") || "Off";
-  el.querySelector(".processor-note").textContent = !voice && !fm ? "SQ and NB are bypassed in CW." :
-    fm ? "FM squelch uses radio SNR. Noise blanking is for AM and sideband." : "";
-  el.querySelector(".repair-count").textContent = `${dsp?.repaired || 0} impulses repaired`;
+  const voice = VOICE_MODES.has(mode), notch = NOTCH_MODES.has(mode), fm = mode === "nfm";
+  const {el, mix, dsp, sqButton, nbButton, notchButton, repairCount} = card;
+  sqButton.disabled = !voice && !fm;
+  nbButton.disabled = !voice;
+  notchButton.disabled = !notch;
+  el.querySelector(".voice-settings").hidden = !voice;
+  el.querySelector(".fm-settings").hidden = !fm;
+  el.querySelector(".nb-settings").hidden = !voice;
+  el.querySelector(".notch-settings").hidden = !notch;
+  el.querySelector(".sq-note").hidden = voice || fm;
+  el.querySelector(".nb-note").hidden = voice;
+  el.querySelector(".notch-note").hidden = notch;
+  nbButton.dataset.state = voice && mix.nb ? "on" : "off";
+  const nbStatus = !voice ? "Unavailable in this mode" : mix.nb ? "On" : "Off";
+  nbButton.title = `Noise blanker: ${nbStatus}`;
+  nbButton.setAttribute("aria-description", nbStatus);
+  notchButton.dataset.state = notch && mix.notch ? "on" : "off";
+  const notchStatus = !notch ? "Unavailable in this mode" : mix.notch ? `${mix.notchFrequency} Hz` : "Off";
+  notchButton.title = `Notch filter: ${notchStatus}`;
+  notchButton.setAttribute("aria-description", notchStatus);
+  repairCount.textContent = `${dsp?.repaired || 0} impulses repaired`;
+  updateSquelchStatus(card, mode);
 }
 
 function applyMix() {
@@ -208,7 +238,16 @@ function createCard(id) {
   const mix = {...defaults, ...channelSettings[id - 1], solo: false, monitor: false};
   const nameInput = el.querySelector(".channel-name");
   const card = {id, mix, el, nameInput, nameError: el.querySelector(".channel-name-error"),
-    nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i")};
+    nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i"),
+    sqButton: el.querySelector("[data-toggle=sq]"), nbButton: el.querySelector("[data-toggle=nb]"),
+    notchButton: el.querySelector("[data-toggle=notch]"),
+    nbPanel: el.querySelector("[data-processor=nb]"), repairCount: el.querySelector(".repair-count")};
+  for (const button of el.querySelectorAll("[data-settings]")) {
+    const key = button.dataset.settings;
+    const panel = el.querySelector(`[data-processor=${key}]`);
+    panel.id = `channel-${id}-${key}-settings`;
+    button.setAttribute("popovertarget", panel.id);
+  }
   nameInput.setAttribute("aria-label", `Name for channel ${number}`);
   nameInput.addEventListener("input", () => { card.nameDirty = true; });
   nameInput.addEventListener("change", () => void saveName(card));
@@ -228,10 +267,11 @@ function createCard(id) {
     if (input.type === "checkbox") input.checked = Boolean(mix[key]);
     else {
       input.value = mix[key];
-      if (input.type === "range") mix[key] = Number(input.value);
+      if (input.type === "range" || input.type === "number") mix[key] = Number(input.value);
     }
     input.addEventListener("input", () => {
-      mix[key] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
+      mix[key] = input.type === "checkbox" ? input.checked :
+        input.type === "range" || input.type === "number" ? Number(input.value) : input.value;
       saveMix(card);
       readouts(card);
       processingUI(card);
@@ -247,6 +287,7 @@ function createCard(id) {
     mix[key] = !mix[key];
     readouts(card);
     saveMix(card);
+    if (toggle.classList.contains("processor-toggle")) processingUI(card);
     applyMix();
   });
   el.querySelector("form").addEventListener("submit", event => { event.preventDefault(); void command(card, "tune"); });
@@ -485,7 +526,10 @@ setInterval(() => {
   for (const card of cards) {
     card.meter.style.width = `${Math.round(card.level * 100)}%`;
     card.level *= 0.8;
-    if (card.el.querySelector(".processors").open) processingUI(card);
+    if (!player || !card.radio?.active) continue;
+    if (card.mix.sq) updateSquelchStatus(card, card.radio.mode);
+    if (card.mix.nb && card.nbPanel.matches(":popover-open"))
+      card.repairCount.textContent = `${card.dsp?.repaired || 0} impulses repaired`;
   }
 }, 160);
 window.addEventListener("pagehide", () => { if (player) stopAudio(); });

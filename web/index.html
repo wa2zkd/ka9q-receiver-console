@@ -89,33 +89,53 @@
           </label>
         </div>
       </div>
-      <details class="processors">
-        <summary aria-label="Squelch and noise blanker">SQ / NB <span class="processor-status">Off</span></summary>
-        <div class="processor-settings">
-          <div class="processor-switches">
-            <label><input type="checkbox" data-pref="sq"> Squelch</label>
-            <label><input type="checkbox" data-pref="nb"> Noise blanker</label>
-          </div>
-          <div class="voice-settings">
-            <label>Detector<select data-pref="detector"><option>HYBRID</option><option>VOICE</option><option>SNR</option></select></label>
-            <label class="fader">Threshold <output data-read="threshold"></output><input type="range" data-pref="threshold" min="0" max="100"></label>
-            <label class="fader">Hang <output data-read="hang"></output><input type="range" data-pref="hang" min="0" max="3000" step="50"></label>
-            <label class="fader">Mute depth <output data-read="depth"></output><input type="range" data-pref="depth" min="0" max="80"></label>
-            <label class="fader">Look-ahead <output data-read="delay"></output><input type="range" data-pref="delay" min="0" max="250" step="10"></label>
-            <label class="check"><input type="checkbox" data-pref="rejectTone"> Reject tones</label>
-            <label class="check"><input type="checkbox" data-pref="rejectImpulse"> Reject impulses</label>
-          </div>
-          <div class="fm-settings" hidden>
-            <label class="fader">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
-            <label class="check"><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
-          </div>
-          <div class="nb-settings">
-            <label class="fader">NB sensitivity <output data-read="sensitivity"></output><input type="range" data-pref="sensitivity" min="1" max="100"></label>
-            <p class="repair-count">0 impulses repaired</p>
-          </div>
-          <p class="processor-note"></p>
+      <div class="processor-buttons" role="group" aria-label="Audio processors">
+        <div class="processor-button">
+          <button type="button" class="processor-toggle" data-toggle="sq" aria-pressed="false" aria-label="SQ (Squelch)">SQ</button>
+          <button type="button" class="processor-settings-button" data-settings="sq" aria-label="Squelch settings" title="Squelch settings"><span aria-hidden="true">▾</span></button>
         </div>
-      </details>
+        <div class="processor-button">
+          <button type="button" class="processor-toggle" data-toggle="nb" aria-pressed="false" aria-label="NB (Noise blanker)">NB</button>
+          <button type="button" class="processor-settings-button" data-settings="nb" aria-label="Noise blanker settings" title="Noise blanker settings"><span aria-hidden="true">▾</span></button>
+        </div>
+        <div class="processor-button">
+          <button type="button" class="processor-toggle" data-toggle="notch" aria-pressed="false" aria-label="NF (Notch filter)">NF</button>
+          <button type="button" class="processor-settings-button" data-settings="notch" aria-label="Notch filter settings" title="Notch filter settings"><span aria-hidden="true">▾</span></button>
+        </div>
+      </div>
+      <div class="processor-settings" data-processor="sq" popover="auto" role="group" aria-label="Squelch settings">
+        <h4>Squelch</h4>
+        <div class="voice-settings">
+          <label>Detector<select data-pref="detector"><option>HYBRID</option><option>VOICE</option><option>SNR</option></select></label>
+          <label class="fader">Threshold <output data-read="threshold"></output><input type="range" data-pref="threshold" min="0" max="100"></label>
+          <label class="fader">Hang <output data-read="hang"></output><input type="range" data-pref="hang" min="0" max="3000" step="50"></label>
+          <label class="fader">Mute depth <output data-read="depth"></output><input type="range" data-pref="depth" min="0" max="80"></label>
+          <label class="fader">Look-ahead <output data-read="delay"></output><input type="range" data-pref="delay" min="0" max="250" step="10"></label>
+          <label class="check"><input type="checkbox" data-pref="rejectTone"> Reject tones</label>
+          <label class="check"><input type="checkbox" data-pref="rejectImpulse"> Reject impulses</label>
+        </div>
+        <div class="fm-settings" hidden>
+          <label class="fader">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
+          <label class="check"><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
+        </div>
+        <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, and NFM.</p>
+      </div>
+      <div class="processor-settings" data-processor="nb" popover="auto" role="group" aria-label="Noise blanker settings">
+        <h4>Noise blanker</h4>
+        <div class="nb-settings" hidden>
+          <label class="fader">NB sensitivity <output data-read="sensitivity"></output><input type="range" data-pref="sensitivity" min="1" max="100"></label>
+          <p class="repair-count">0 impulses repaired</p>
+        </div>
+        <p class="processor-note nb-note" hidden>Available in AM, SAM, USB, and LSB.</p>
+      </div>
+      <div class="processor-settings" data-processor="notch" popover="auto" role="group" aria-label="Notch filter settings">
+        <h4>Notch filter</h4>
+        <div class="notch-settings" hidden>
+          <label class="fader">Audio frequency <output data-read="notchFrequency"></output><input type="range" data-pref="notchFrequency" min="20" max="5000" step="1"></label>
+          <label class="fader">Notch width <output data-read="notchWidth"></output><input type="range" data-pref="notchWidth" min="5" max="500" step="1"></label>
+        </div>
+        <p class="processor-note notch-note" hidden>Available in USB, LSB, CW-U, and CW-L.</p>
+      </div>
     </article>
   </template>
 </body>

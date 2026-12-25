@@ -1,10 +1,63 @@
 "use strict";
 
 // SPDX-License-Identifier: GPL-3.0-only
-// Adapted from the squelch and noise blanker in wa2n-code/ka9q-web/html/lr.js.
+// Adapted from the notch, squelch, and noise blanker in wa2n-code/ka9q-web.
 // Each processor handles the mono channel before its stereo pan and volume.
 const VOICE_MODES = new Set(["usb", "lsb", "am", "sam"]);
+const NOTCH_MODES = new Set(["usb", "lsb", "cwu", "cwl"]);
 const clip = value => Math.max(0, Math.min(1, value));
+
+class BiquadNotch {
+  constructor(center, width, rate) {
+    // Audio EQ Cookbook notch, matching ka9q-web's RF-notch audio stage.
+    const alpha = Math.tan(Math.PI * width / rate);
+    this.b0 = 1 / (1 + alpha);
+    this.b1 = -2 * Math.cos(2 * Math.PI * center / rate) * this.b0;
+    this.a2 = (1 - alpha) * this.b0;
+    this.delay1 = 0;
+    this.delay2 = 0;
+  }
+
+  sample(value) {
+    const output = this.b0 * value + this.delay1;
+    this.delay1 = this.b1 * (value - output) + this.delay2;
+    this.delay2 = this.b0 * value - this.a2 * output;
+    return output;
+  }
+}
+
+class NotchStage {
+  constructor(rate) {
+    this.rate = rate;
+    this.transitionSamples = Math.max(1, Math.round(0.012 * rate));
+    this.center = null;
+    this.width = 0;
+    this.filter = this.previous = null;
+    this.remaining = 0;
+  }
+
+  process(samples, center, width) {
+    if (!this.remaining && (this.center !== center || (center !== null && this.width !== width))) {
+      this.previous = this.filter;
+      this.center = center;
+      this.width = width;
+      this.filter = center === null ? null : new BiquadNotch(center, width, this.rate);
+      this.remaining = this.transitionSamples;
+    }
+    if (!this.filter && !this.remaining) return;
+
+    for (let i = 0; i < samples.length; i++) {
+      const value = samples[i];
+      const wet = this.filter ? this.filter.sample(value) : value;
+      if (this.remaining) {
+        const mix = 1 - this.remaining / this.transitionSamples;
+        const old = this.previous ? this.previous.sample(value) : value;
+        samples[i] = old + mix * (wet - old);
+        if (--this.remaining === 0) this.previous = null;
+      } else samples[i] = wet;
+    }
+  }
+}
 
 class NoiseBlanker {
   constructor(rate) {
@@ -158,6 +211,7 @@ class VoiceSquelch {
 class ChannelDSP {
   constructor(rate) {
     this.rate = rate;
+    this.notch = new NotchStage(rate);
     this.configure = "";
     this.fmGain = 1;
     this.fmOpen = false;
@@ -168,6 +222,10 @@ class ChannelDSP {
 
   process(samples, prefs, radio) {
     const voice = VOICE_MODES.has(radio.mode);
+    const notchCenter = NOTCH_MODES.has(radio.mode) && prefs.notch &&
+      prefs.notchFrequency > 0 && prefs.notchFrequency < this.rate / 2 ? prefs.notchFrequency : null;
+    const notchWidth = Math.max(5, Math.min(500, prefs.notchWidth));
+    this.notch.process(samples, notchCenter, notchWidth);
     const config = `${radio.hz}/${radio.mode}/${prefs.sq}/${prefs.detector}/${prefs.nb}`;
     if (config !== this.configure) {
       this.configure = config;
@@ -209,3 +267,6 @@ class ChannelDSP {
       !fresh ? "Waiting for SNR" : this.fmOpen ? "Open" : "Muted";
   }
 }
+
+if (typeof module === "object")
+  module.exports = {BiquadNotch, NotchStage, NoiseBlanker, VoiceSquelch, ChannelDSP};
