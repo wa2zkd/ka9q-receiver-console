@@ -620,10 +620,10 @@ function renderBank() {
 
 function updateSources() {
   const source = find("group-source");
-  const options = JSON.stringify(bank.groups.map(({id, name}) => [id, name]));
+  const options = JSON.stringify(bank.groups.map(({id, name, readOnly}) => [id, name, readOnly]));
   if (options !== groupOptions) {
     source.replaceChildren(new Option("Manual tuners", ""),
-      ...bank.groups.map(item => new Option(item.name, item.id)));
+      ...bank.groups.map(item => new Option(item.readOnly ? `${item.name} (Listen only)` : item.name, item.id)));
     source.value = bank.groups.some(item => item.id === preferredSource) ? preferredSource : "";
     groupOptions = options;
   }
@@ -638,10 +638,14 @@ function updateSources() {
     }
   }
   sourceKey = nextKey;
-  find("group-description").textContent = group?.readOnly ? `Read-only · ${group.multicast}` :
+  const description = find("group-description");
+  description.textContent = group?.readOnly ? `Read-only · ${group.multicast}` :
     group?.id === MONITOR_GROUP && Array.isArray(bank.monitor) ?
     "Tune & save remembers this channel on the console. Default restores the radiod setting." :
     group ? group.multicast : "Enter a frequency and mode, then press Tune.";
+  description.title = group?.readOnly ? "You can listen and adjust your own mix and filters. Tuning and channel names are locked." :
+    group ? "Tuning instructions or the multicast audio address for this group." :
+      "Manual tuning changes the shared receiver. Release stops receiving on that slot.";
 }
 
 async function refresh() {
@@ -653,7 +657,10 @@ async function refresh() {
     radioReady = true;
     demo = data.demo;
     document.body.classList.add("connected");
-    find("connection").textContent = data.demo ? "Preview · no radio audio" : data.radio;
+    find("connection").textContent = data.demo ? "Preview · no radio audio" :
+      data.lanMonitor ? `${data.radio} · LAN tuning` : data.radio;
+    find("receiver-status").title = data.demo ? "The preview has no live radio audio." :
+      data.lanMonitor ? "Use this LAN address to tune and save MONITOR channels." : "Connected receiver.";
     find("speaker").disabled = demo;
     updateSources();
     renderBank();
@@ -662,6 +669,7 @@ async function refresh() {
     radioReady = false;
     document.body.classList.remove("connected");
     find("connection").textContent = "Console disconnected";
+    find("receiver-status").title = "Waiting to reconnect to the receiver console.";
     for (const card of cards) if (card.radio) syncCard(card, card.radio);
   } finally {
     setTimeout(refresh, 1300);

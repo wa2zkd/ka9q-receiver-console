@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -89,6 +89,18 @@ class Receiver:
         ):
             raise ValueError("read_only_groups must be a list of radio: or extra: group IDs.")
         self.read_only_groups = frozenset(read_only_groups)
+        self.monitor_lan = None
+        lan = config.get("monitor_lan")
+        if lan is not None:
+            if not isinstance(lan, dict) or not isinstance(lan.get("interface"), str) or "/" not in lan["interface"]:
+                raise ValueError("monitor_lan.interface must be a private IPv4 address with its LAN prefix.")
+            interface = ipaddress.IPv4Interface(lan["interface"])
+            if interface.ip.is_unspecified or not interface.network.is_private:
+                raise ValueError("monitor_lan.interface must be a private IPv4 address with its LAN prefix.")
+            port = lan.get("port")
+            if type(port) is not int or not 1 <= port <= 65535 or port == config.get("port"):
+                raise ValueError("monitor_lan.port must be a different TCP port from the main console.")
+            self.monitor_lan = (interface, port)
         self.state_file = state_file
         self.monitor_file = state_file.with_name(state_file.stem + ".monitor.json")
         self.names_file = state_file.with_name(state_file.stem + ".names.json")
@@ -146,15 +158,20 @@ class Receiver:
             threading.Thread(target=self.receive, daemon=True).start()
             threading.Thread(target=self.renew, daemon=True).start()
 
-    def status(self):
+    def group_is_read_only(self, source, lan_monitor=False):
+        return source in self.read_only_groups or (
+            source == MONITOR_GROUP and self.monitor_lan is not None and not lan_monitor
+        )
+
+    def status(self, lan_monitor=False):
         with self.lock:
             if time.monotonic() >= self.next_group_scan:
                 self.groups = read_groups(self.config)
                 self.next_group_scan = time.monotonic() + 3
-            groups = [dict(group, readOnly=group["id"] in self.read_only_groups) for group in self.groups]
+            groups = [dict(group, readOnly=self.group_is_read_only(group["id"], lan_monitor)) for group in self.groups]
             return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
                     "channels": [dict(row) for row in self.bank], "groups": groups,
-                    "monitor": [dict(row) for row in self.monitor], "names": self.names}
+                    "monitor": [dict(row) for row in self.monitor], "names": self.names, "lanMonitor": lan_monitor}
 
     def save(self, monitor=False):
         if self.demo:
@@ -459,6 +476,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send(json.dumps(data, allow_nan=False).encode(), status=status)
 
     def trusted(self, post=False):
+        network = self.server.lan_monitor_network
+        if network is not None and ipaddress.IPv4Address(self.client_address[0]) not in network:
+            return False
         host = self.headers.get("Host")
         site = self.headers.get("Sec-Fetch-Site")
         return (host in self.server.hosts and site not in {"cross-site", "same-site"}
@@ -471,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         path = request.path
         if path == "/api/status":
-            self.respond(self.server.receiver.status())
+            self.respond(self.server.receiver.status(self.server.lan_monitor_network is not None))
         elif path == "/api/audio":
             query = parse_qs(request.query)
             group_id = query.get("group", [None])[0]
@@ -535,7 +555,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected a channel command.")
             receiver = self.server.receiver
             source = command.get("source")
-            if isinstance(source, str) and source in receiver.read_only_groups:
+            if isinstance(source, str) and receiver.group_is_read_only(
+                source, self.server.lan_monitor_network is not None,
+            ):
                 self.respond({"error": "This channel group is read-only."}, 403)
                 return
             if rename:
@@ -706,6 +728,15 @@ class Handler(BaseHTTPRequestHandler):
         return wrote
 
 
+class ConsoleServer(ThreadingHTTPServer):
+    def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None):
+        self.receiver = receiver
+        self.hosts = set(hosts)
+        self.group_slots = group_slots
+        self.lan_monitor_network = lan_monitor_network
+        super().__init__(address, Handler)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.json")
@@ -713,19 +744,34 @@ def main():
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
     receiver = Receiver(config, Path(config["state_file"]), demo=args.demo)
-    server = ThreadingHTTPServer((config["bind"], config["port"]), Handler)
-    server.receiver = receiver
-    server.hosts = set(config["allowed_hosts"])
-    server.group_slots = threading.BoundedSemaphore(4)
+    group_slots = threading.BoundedSemaphore(4)
+    with ExitStack() as stack:
+        server = stack.enter_context(ConsoleServer((config["bind"], config["port"]), receiver,
+                                                   config["allowed_hosts"], group_slots))
+        lan_server = None
+        if receiver.monitor_lan is not None:
+            interface, port = receiver.monitor_lan
+            host = str(interface.ip)
+            lan_host = host if port == 80 else f"{host}:{port}"
+            lan_server = stack.enter_context(ConsoleServer((host, port), receiver, [lan_host], group_slots,
+                                                           lan_monitor_network=interface.network))
 
-    def shutdown(*_):
-        receiver.done.set()
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        def stop_servers():
+            if lan_server is not None:
+                lan_server.shutdown()
+            server.shutdown()
 
-    signal.signal(signal.SIGINT, shutdown)
-    signal.signal(signal.SIGTERM, shutdown)
-    print(f"KA9Q receiver console listening at http://{config['bind']}:{config['port']}", flush=True)
-    with server:
+        def shutdown(*_):
+            if not receiver.done.is_set():
+                receiver.done.set()
+                threading.Thread(target=stop_servers, daemon=True).start()
+
+        signal.signal(signal.SIGINT, shutdown)
+        signal.signal(signal.SIGTERM, shutdown)
+        if lan_server is not None:
+            threading.Thread(target=lan_server.serve_forever, daemon=True).start()
+            print(f"MONITOR LAN tuning at http://{lan_host}", flush=True)
+        print(f"KA9Q receiver console listening at http://{config['bind']}:{config['port']}", flush=True)
         server.serve_forever()
 
 

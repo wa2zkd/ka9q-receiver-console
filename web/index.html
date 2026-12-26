@@ -29,7 +29,7 @@
         </svg>
         <div><p>KA9Q-RADIO</p><h1>Receiver Console</h1></div>
       </div>
-      <div class="connection" title="Receiver or connection status. Preview mode has no radio audio."><i></i><span id="connection">Connecting to receiver</span></div>
+      <div id="receiver-status" class="connection" title="Receiver and connection status."><i></i><span id="connection">Connecting to receiver</span></div>
     </header>
     <section class="master" aria-labelledby="audio-heading">
       <div><h2 id="audio-heading">Speaker mix</h2><p id="audio-status" role="status" title="Whether this browser is connecting, waiting for audio, playing, or stopped.">Audio stopped</p></div>
@@ -43,12 +43,16 @@
     <section aria-labelledby="channels-heading">
       <div class="bank-heading"><h2 id="channels-heading">Channel bank</h2><span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span></div>
       <div class="source-toolbar">
-        <label>Source <select id="group-source" title="Choose manual tuners or a group of channels supplied by the receiver."><option value="">Manual tuners</option></select></label>
+        <label>Source <select id="group-source" title="Choose manual tuners or a receiver group. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
       </div>
       <div id="channels" class="channels"></div>
     </section>
-    <footer><span title="This console only receives radio signals.">Receive only</span> <span title="Other listeners share the tuned frequencies and modes. Your mixer and processor settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span></footer>
+    <footer>
+      <span title="This console only receives radio signals.">Receive only</span>
+      <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.06</code></span>
+    </footer>
   </main>
 
   <datalist id="volume-ticks">
@@ -82,28 +86,30 @@
           <button type="button" class="release" title="Stop listening on this manual tuner and let its radio lease expire." disabled>Release</button>
           <p class="channel-error" role="status" title="Why the tuning command could not be applied." hidden></p>
         </form>
-        <div class="mix-controls">
-          <div class="mix-toggles">
-            <button type="button" data-toggle="mute" aria-pressed="false" title="Silence this channel in your speaker mix.">Mute</button>
-            <button type="button" data-toggle="solo" aria-pressed="false" title="Hear only soloed channels. You can solo several at once. Mute still applies.">Solo</button>
+        <div class="channel-audio">
+          <div class="mix-controls">
+            <div class="mix-toggles">
+              <button type="button" data-toggle="mute" aria-pressed="false" title="Silence this channel in your speaker mix.">Mute</button>
+              <button type="button" data-toggle="solo" aria-pressed="false" title="Hear only soloed channels. You can solo several at once. Mute still applies.">Solo</button>
+            </div>
+            <label class="fader" title="This channel’s volume setting as a percentage.">
+              <span>Volume</span><span class="fader-readout" data-read="volume" aria-hidden="true"></span>
+              <input type="range" data-pref="volume" min="0" max="100" list="volume-ticks" title="Adjust this channel’s volume in the mix.">
+            </label>
+            <label class="fader pan-fader" title="This channel’s stereo position. Center sends it equally to both speakers.">
+              <span>Pan</span><span class="fader-readout" data-read="pan" aria-hidden="true"></span>
+              <span class="pan-track">
+                <input type="range" data-pref="pan" min="-100" max="100" title="Move this channel toward the left or right speaker.">
+              </span>
+            </label>
           </div>
-          <label class="fader" title="This channel’s volume setting as a percentage.">
-            <span>Volume</span><span class="fader-readout" data-read="volume" aria-hidden="true"></span>
-            <input type="range" data-pref="volume" min="0" max="100" list="volume-ticks" title="Adjust this channel’s volume in the mix.">
-          </label>
-          <label class="fader pan-fader" title="This channel’s stereo position. Center sends it equally to both speakers.">
-            <span>Pan</span><span class="fader-readout" data-read="pan" aria-hidden="true"></span>
-            <span class="pan-track">
-              <input type="range" data-pref="pan" min="-100" max="100" title="Move this channel toward the left or right speaker.">
-            </span>
-          </label>
+          <div class="processor-buttons" role="group" aria-label="Audio and passband controls">
+            <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
+            <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
+            <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
+            <button type="button" class="processor-button" data-settings="passband" aria-label="PB (Passband tuning)" title="Show the live spectrum and set the receive passband edges." disabled>PB</button>
+          </div>
         </div>
-      </div>
-      <div class="processor-buttons" role="group" aria-label="Audio and passband controls">
-        <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
-        <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
-        <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
-        <button type="button" class="processor-button" data-settings="passband" aria-label="PB (Passband tuning)" title="Show the live spectrum and set the receive passband edges." disabled>PB</button>
       </div>
       <div class="processor-settings" data-processor="sq" popover="auto" role="group" aria-label="Squelch settings">
         <div class="processor-heading">
@@ -149,13 +155,13 @@
             <label class="fader" title="Manually set the notch to an audio pitch. Moving this slider clears any RF lock.">Manual audio <output data-read="notchFrequency"></output><input type="range" data-pref="notchFrequency" min="20" max="5000" step="1"></label>
             <label class="fader" title="Width of the rejected audio band in hertz. A narrower notch removes less nearby audio.">Notch width <output data-read="notchWidth"></output><input type="range" data-pref="notchWidth" min="5" max="500" step="1"></label>
             <p class="processor-note notch-lock" title="The notch stays at this RF frequency when you retune." hidden></p>
-            <button type="button" class="sideband-toggle" aria-pressed="false">Both sidebands</button>
+            <button type="button" class="sideband-toggle" aria-pressed="false" title="Open the receive passband to both sidebands.">Both sidebands</button>
             <p class="processor-note passband-feedback" role="status" hidden></p>
           </div>
           <figure class="rf-spectrum">
             <figcaption title="Radio spectrum from 5 kHz below to 5 kHz above the tuned frequency. The shaded area is the receive passband.">RF spectrum · offset in kHz</figcaption>
             <canvas role="img" aria-label="Live radio spectrum, plus or minus 5 kilohertz. Use the audio frequency slider to set an audio notch by keyboard." title="Click either side to lock the notch to that RF frequency. The notch is active inside the shaded passband."></canvas>
-            <p class="spectrum-status" role="status"></p>
+            <p class="spectrum-status" role="status" title="Tuned frequency and whether the RF notch falls inside the confirmed passband."></p>
           </figure>
         </div>
         <p class="processor-note notch-note" hidden>Available in USB, LSB, CW-U, and CW-L.</p>
@@ -166,9 +172,9 @@
           <button type="button" class="processor-close" popovertargetaction="hide" title="Close passband tuning.">Close</button>
         </div>
         <figure class="rf-spectrum">
-          <figcaption>RF spectrum · offset in kHz</figcaption>
+          <figcaption title="Power around the tuned frequency. Green shows the live passband and blue previews your selected edges.">RF spectrum · offset in kHz</figcaption>
           <canvas role="img" aria-label="Live radio spectrum and draggable passband edges. The edge fields below provide keyboard controls." title="Drag either passband edge, or click the plot to move the nearest edge."></canvas>
-          <p class="spectrum-status" role="status"></p>
+          <p class="spectrum-status" role="status" title="The tuned frequency and the passband edges confirmed by the receiver."></p>
         </figure>
         <form class="pb-controls">
           <label title="Bottom of the receive passband in hertz relative to the tuned frequency.">Lower edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>

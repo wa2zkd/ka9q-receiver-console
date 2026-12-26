@@ -52,6 +52,8 @@ Set `"read_only_groups": ["radio:HFDL"]` in `~/.local/share/ka9q-receiver-consol
 
 Linked groups such as HFDL already use the frequencies and modes configured in radiod. The read-only setting also protects shared channel names and blocks changes to tuning, defaults, and the receive passband wherever the console provides those controls. Every listener can still play audio, use the spectrum and audio processors, and adjust their own mix. The lock applies to requests made through the console.
 
+Use [LAN-only MONITOR tuning](INSTALL.md#let-lan-users-edit-monitor) to give the LAN a separate tuning address and keep MONITOR read-only at the address you share.
+
 ## Install and troubleshoot
 
 See [INSTALL.md](INSTALL.md) for LAN and WAN setup, port forwarding, and read-only group configuration.

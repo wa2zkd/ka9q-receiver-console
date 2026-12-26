@@ -92,9 +92,24 @@ curl -fsS http://127.0.0.1:8089/api/status |
   python3 -c 'import json, sys; print("\n".join(group["id"] for group in json.load(sys.stdin)["groups"]))'
 ```
 
-Restart the service and choose the group under **Source**. The console shows **Read-only** and rejects attempts to change the group's shared channel names, frequencies, modes, or passbands. When you lock MONITOR, its saved overrides stay in effect and the server also blocks requests to reset them. Listeners can still play audio and use the mixer, spectrum, and audio filters.
+Restart the service and choose the group marked **(Listen only)** under **Source**. The console rejects attempts to change the group's shared channel names, frequencies, modes, or passbands. When you lock MONITOR, its saved overrides stay in effect and the server also blocks requests to reset them. Listeners can still play audio and use the mixer, spectrum, and audio filters.
 
 The server enforces the lock for all visitors. Manual tuners are separate from named groups and remain editable.
+
+### Let LAN users edit MONITOR
+
+To keep MONITOR read-only at the main console address while allowing edits on the LAN, add `monitor_lan` to `config.json`. Use the receiver's LAN address with its network prefix and choose a TCP port separate from the main console. Keep `radio:HFDL` in `read_only_groups` if you want HFDL locked at both addresses. Remove `radio:MONITOR` from that list if you want LAN edits.
+
+```json
+{
+  "monitor_lan": {
+    "interface": "192.168.1.50/24",
+    "port": 8090
+  }
+}
+```
+
+Restart the console and open `http://192.168.1.50:8090/` from that LAN. The console shows **LAN tuning**, and MONITOR offers **Tune & save**. The main address on port `8089` continues to play the same MONITOR channels and shows **Read-only**. Allow TCP `8090` from the LAN subnet in the receiver's firewall if needed, and keep router forwarding pointed at the main console port.
 
 ## Troubleshoot access
 

@@ -40,7 +40,7 @@ h2 { font-size:1.1rem; font-weight:670; }
 .channel.is-tuned { border-inline-start:2px solid #75915a; }
 .channel.is-stale { border-inline-start:2px solid #8c734b; }
 .channel-main { display:grid; grid-template-columns:minmax(11.75rem,1fr) max-content minmax(15.5rem,24rem); align-items:center; gap:.6rem; padding-inline-end:var(--processor-space); }
-.channel-head { display:grid; gap:.12rem; min-width:0; }
+.channel-head { display:grid; grid-template-columns:minmax(0,1fr); gap:.12rem; min-width:0; }
 .channel h3 { font-size:.87rem; color:var(--quiet); font-weight:600; }
 .channel-number { font-family:var(--code); color:var(--ink); }
 .channel-readings > .channel-name { flex:1 1 0; min-width:min(100%,4.75rem); }
@@ -64,16 +64,18 @@ h2 { font-size:1.1rem; font-weight:670; }
 .channel-error { grid-column:1/-1; font-size:.8rem; color:var(--amber); }
 .meter { background:#0d1715; height:.22rem; border-radius:3px; overflow:hidden; margin:.14rem 0 0; }
 .meter i { display:block; width:0; height:100%; background:linear-gradient(90deg,#74c691,#d0f981); transition:width 120ms linear; }
-.mix-controls { display:grid; grid-template-columns:max-content repeat(2,minmax(0,1fr)); align-items:center; gap:.45rem; }
+.channel-audio { display:contents; }
+.mix-controls { display:grid; grid-template-columns:max-content repeat(2,minmax(0,1fr)); align-items:center; gap:.45rem; min-width:0; }
 .mix-toggles { gap:.28rem; }
 .mix-toggles button[aria-pressed=true] { background:#29402c; border-color:#8ca66d; }
 .fader,.processor-settings .fader { display:grid; grid-template-columns:1fr auto; align-items:center; gap:0 .4rem; color:var(--quiet); font-size:.81rem; margin:.3rem 0; }
-.mix-controls .fader { width:100%; font-size:.76rem; margin:0; }
+.mix-controls .fader { grid-template-columns:minmax(0,1fr) max-content; width:100%; min-width:0; font-size:.76rem; margin:0; }
+.mix-controls .fader > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fader input { grid-column:1/-1; margin:.2rem 0; width:100%; }
 .mix-controls input { min-width:0; margin:.25rem 0 .32rem; }
 .mix-controls [data-pref=volume] { width:100%; }
 .fader output,.fader-readout { color:var(--ink); font:.74rem var(--code); }
-.pan-track { grid-column:1/-1; display:grid; }
+.pan-track { grid-column:1/-1; display:grid; grid-template-columns:minmax(0,1fr); min-width:0; }
 .pan-track input {
   --pan-color:132 186 255;
   --pan-fill:linear-gradient(to right,rgb(var(--pan-color) / var(--pan-left,1)),rgb(var(--pan-color) / var(--pan-right,1))),#3a4a46;
@@ -127,7 +129,9 @@ h2 { font-size:1.1rem; font-weight:670; }
   .notch-content { grid-template-columns:minmax(0,1fr); gap:.4rem; }
 }
 .processor-note,.repair-count { color:var(--quiet); font-size:.72rem; margin:.36rem 0; }
-footer { padding:1rem 0; justify-content:space-between; color:var(--quiet); gap:.5rem; font-size:.8rem; }
+footer { padding:1rem 0; justify-content:space-between; flex-wrap:wrap; color:var(--quiet); gap:.4rem .75rem; font-size:.8rem; }
+.footer-revision { margin-inline-start:auto; white-space:nowrap; }
+.footer-revision code { font-family:var(--code); color:var(--ink); }
 @media (max-width:1040px) {
   .channel-main { grid-template-columns:minmax(10rem,.8fr) minmax(0,2fr); row-gap:.3rem; }
   .mix-controls { grid-column:2; width:min(100%,24rem); justify-self:end; }
@@ -179,7 +183,7 @@ footer { padding:1rem 0; justify-content:space-between; color:var(--quiet); gap:
   .channel {
     --channel-field-width:5.75rem;
     display:grid; grid-template-columns:minmax(0,1fr) max-content;
-    grid-template-areas:"identity tuning" "identity tuning" "identity tuning" "identity tuning" "mix processors";
+    grid-template-areas:"identity tuning" "identity tuning" "identity tuning" "identity tuning" "audio audio";
     align-items:center; gap:.12rem .45rem; padding:.3rem .4rem;
   }
   .channel-main { display:contents; }
@@ -192,9 +196,13 @@ footer { padding:1rem 0; justify-content:space-between; color:var(--quiet); gap:
   .tuning { grid-area:tuning; grid-template-columns:var(--channel-field-width) 4.15rem max-content max-content; }
   .tuning label { grid-row:1 / 3; grid-template-rows:subgrid; align-self:stretch; align-items:end; row-gap:normal; }
   .tuning label :is(input,select),.tuning button { grid-row:2; }
-  .mix-controls { grid-area:mix; width:100%; justify-self:stretch; grid-template-columns:max-content repeat(2,minmax(0,1fr)); }
+  .channel-audio {
+    grid-area:audio; display:grid; grid-template-columns:minmax(0,1fr) max-content;
+    align-items:center; gap:.25rem .45rem; min-width:0;
+  }
+  .mix-controls { grid-column:auto; width:100%; justify-self:stretch; grid-template-columns:max-content repeat(2,minmax(0,1fr)); }
   .pan-fader { grid-column:auto; }
-  .processor-buttons { grid-area:processors; position:static; justify-self:end; }
+  .processor-buttons { position:static; justify-self:end; }
   .processor-button { width:2.25rem; }
   .tuning input,.tuning select,.tuning button,.mix-toggles button,.processor-button,.channel-name { min-height:2.125rem; }
   .channel-name,.tuning input,.tuning select { block-size:2.125rem; }
@@ -205,18 +213,26 @@ footer { padding:1rem 0; justify-content:space-between; color:var(--quiet); gap:
   }
   .processor-close { display:block; min-height:2.125rem; padding:.25rem .6rem; font-size:.78rem; }
   .rf-spectrum canvas { height:clamp(5.5rem,38dvh,10rem); }
-  @container (min-width:39.5rem) {
+  @container (max-width:34rem) {
+    .tuning { column-gap:.28rem; }
+    .tuning button { padding-inline:.3rem; white-space:nowrap; }
+  }
+  @container (max-width:26rem) {
+    .channel-audio { grid-template-columns:minmax(0,1fr); }
+    .tuning { --channel-field-width:5.35rem; }
+  }
+  @container (min-width:47rem) {
     .channel.is-linked {
-      grid-template-areas:"identity tuning mix processors" "identity tuning mix processors"
-        "identity tuning mix processors" "identity tuning mix processors";
-      grid-template-columns:minmax(7rem,1fr) max-content minmax(11rem,1.35fr) max-content;
+      grid-template-areas:"identity tuning audio" "identity tuning audio"
+        "identity tuning audio" "identity tuning audio";
+      grid-template-columns:minmax(7rem,1fr) max-content minmax(26rem,1.35fr);
     }
   }
-  @container (min-width:52rem) {
+  @container (min-width:58rem) {
     .channel:not(.is-linked) {
-      grid-template-areas:"identity tuning mix processors" "identity tuning mix processors"
-        "identity tuning mix processors" "identity tuning mix processors";
-      grid-template-columns:minmax(7rem,1fr) max-content minmax(11rem,1.35fr) max-content;
+      grid-template-areas:"identity tuning audio" "identity tuning audio"
+        "identity tuning audio" "identity tuning audio";
+      grid-template-columns:minmax(7rem,1fr) max-content minmax(26rem,1.35fr);
     }
   }
 }
