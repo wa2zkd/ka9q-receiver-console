@@ -16,9 +16,11 @@ Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**,
 
 The channel volume slider has marks at 25% intervals. The pan bar is solid at center and fades toward the quieter side as you move the slider.
 
-Toggle **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) directly on each channel. The arrow beside each button opens its settings. **SQ** is amber when enabled and green when the gate opens during playback. AM, SAM, USB, and LSB have HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR, so their browser gate passes audio through. USB, LSB, CW-U, and CW-L support an audio-frequency notch with adjustable center frequency and width. All three processors start off, and their settings are saved per channel in the browser.
+Press **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) to open its settings and use the **Enabled** checkbox. The button letters are green when active and gray when off. **SQ** is amber while waiting or muted and blue in FM monitor bypass. **NF** is amber when an RF notch is on standby. **PB** is green when a custom passband is active. AM, SAM, USB, and LSB have HYBRID, VOICE, and SNR squelch plus audio noise blanking. NFM on manual tuners uses radio SNR for squelch and offers a monitor bypass. Linked PCM-only FM groups lack SNR, so their browser gate passes audio through. USB, LSB, CW-U, and CW-L support an audio-frequency notch with adjustable center frequency and width. All three processors start off, and their settings are saved per channel in the browser.
 
 The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
+
+Press **PB** on a tuned manual or saved MONITOR channel to open the live passband spectrum. Click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
 
 In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
@@ -41,6 +43,12 @@ To point to a compatible group defined elsewhere, add an entry to `groups` in `~
 ```
 
 Addresses belong to groups set up on this receiver. Set `interface` to the appropriate IPv4 interface address for multicast originating outside the local loopback interface.
+
+## Protect a group
+
+Set `"read_only_groups": ["radio:HFDL"]` in `~/.local/share/ka9q-receiver-console/config.json` and restart the console service. Use `radio:` followed by the exact radiod section name, or `extra:` followed by the exact name of a group defined in the console config. Add `"radio:MONITOR"` to lock its current settings, including saved overrides. The list is optional.
+
+Linked groups such as HFDL already use the frequencies and modes configured in radiod. The read-only setting also protects shared channel names and blocks changes to tuning, defaults, and the receive passband wherever the console provides those controls. Every listener can still play audio, use the spectrum and audio processors, and adjust their own mix. The lock applies to requests made through the console.
 
 ## Install and troubleshoot
 

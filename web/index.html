@@ -90,22 +90,17 @@
           </label>
         </div>
       </div>
-      <div class="processor-buttons" role="group" aria-label="Audio processors">
-        <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="sq" aria-pressed="false" aria-label="SQ (Squelch)" title="Toggle automatic muting when no qualifying signal is present.">SQ</button>
-          <button type="button" class="processor-settings-button" data-settings="sq" aria-label="Squelch settings" title="Open this channel’s voice or FM squelch settings."><span aria-hidden="true">▾</span></button>
-        </div>
-        <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="nb" aria-pressed="false" aria-label="NB (Noise blanker)" title="Toggle the noise blanker to reduce short clicks and pops.">NB</button>
-          <button type="button" class="processor-settings-button" data-settings="nb" aria-label="Noise blanker settings" title="Adjust noise blanker sensitivity and see how many impulses it repaired."><span aria-hidden="true">▾</span></button>
-        </div>
-        <div class="processor-button">
-          <button type="button" class="processor-toggle" data-toggle="notch" aria-pressed="false" aria-label="NF (Notch filter)" title="Toggle the notch filter to suppress a narrow audio tone.">NF</button>
-          <button type="button" class="processor-settings-button" data-settings="notch" aria-label="Notch filter settings" title="Set the notch’s center audio frequency and width."><span aria-hidden="true">▾</span></button>
-        </div>
+      <div class="processor-buttons" role="group" aria-label="Audio and passband controls">
+        <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
+        <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
+        <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
+        <button type="button" class="processor-button" data-settings="passband" aria-label="PB (Passband tuning)" title="Show the live spectrum and set the receive passband edges." disabled>PB</button>
       </div>
       <div class="processor-settings" data-processor="sq" popover="auto" role="group" aria-label="Squelch settings">
-        <h4>Squelch</h4>
+        <div class="processor-heading">
+          <h4>Squelch</h4>
+          <label class="check" title="Mute this channel automatically when the squelch gate closes."><input type="checkbox" data-pref="sq" aria-label="Enable squelch"> Enabled</label>
+        </div>
         <div class="voice-settings">
           <label title="HYBRID combines signal level and speech cues. VOICE uses speech cues. SNR uses audio level above the estimated noise floor.">Detector<select data-pref="detector"><option>HYBRID</option><option>VOICE</option><option>SNR</option></select></label>
           <label class="fader" title="Minimum detector score needed to open squelch. Higher settings are harder to open.">Threshold <output data-read="threshold"></output><input type="range" data-pref="threshold" min="0" max="100"></label>
@@ -122,7 +117,10 @@
         <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, and NFM.</p>
       </div>
       <div class="processor-settings" data-processor="nb" popover="auto" role="group" aria-label="Noise blanker settings">
-        <h4>Noise blanker</h4>
+        <div class="processor-heading">
+          <h4>Noise blanker</h4>
+          <label class="check" title="Reduce short clicks and pops in this channel’s audio."><input type="checkbox" data-pref="nb" aria-label="Enable noise blanker"> Enabled</label>
+        </div>
         <div class="nb-settings" hidden>
           <label class="fader" title="Higher sensitivity lets the blanker detect and repair smaller noise spikes.">NB sensitivity <output data-read="sensitivity"></output><input type="range" data-pref="sensitivity" min="1" max="100"></label>
           <p class="repair-count" title="Number of short audio impulses repaired by this channel’s noise blanker since it last reset.">0 impulses repaired</p>
@@ -130,7 +128,10 @@
         <p class="processor-note nb-note" hidden>Available in AM, SAM, USB, and LSB.</p>
       </div>
       <div class="processor-settings notch-panel" data-processor="notch" popover="auto" role="group" aria-label="Notch filter settings">
-        <h4>Notch filter</h4>
+        <div class="processor-heading">
+          <h4>Notch filter</h4>
+          <label class="check" title="Suppress a narrow tone in this channel’s audio."><input type="checkbox" data-pref="notch" aria-label="Enable notch filter"> Enabled</label>
+        </div>
         <div class="notch-content" hidden>
           <div class="notch-settings">
             <label class="fader" title="Manually set the notch to an audio pitch. Moving this slider clears any RF lock.">Manual audio <output data-read="notchFrequency"></output><input type="range" data-pref="notchFrequency" min="20" max="5000" step="1"></label>
@@ -139,13 +140,29 @@
             <button type="button" class="sideband-toggle" aria-pressed="false">Both sidebands</button>
             <p class="processor-note passband-feedback" role="status" hidden></p>
           </div>
-          <figure class="notch-spectrum">
+          <figure class="rf-spectrum">
             <figcaption title="Radio spectrum from 5 kHz below to 5 kHz above the tuned frequency. The shaded area is the receive passband.">RF spectrum · offset in kHz</figcaption>
             <canvas role="img" aria-label="Live radio spectrum, plus or minus 5 kilohertz. Use the audio frequency slider to set an audio notch by keyboard." title="Click either side to lock the notch to that RF frequency. The notch is active inside the shaded passband."></canvas>
             <p class="spectrum-status" role="status"></p>
           </figure>
         </div>
         <p class="processor-note notch-note" hidden>Available in USB, LSB, CW-U, and CW-L.</p>
+      </div>
+      <div class="processor-settings passband-panel" data-processor="passband" popover="auto" role="group" aria-label="Passband tuning">
+        <h4>Passband tuning</h4>
+        <figure class="rf-spectrum">
+          <figcaption>RF spectrum · offset in kHz</figcaption>
+          <canvas role="img" aria-label="Live radio spectrum and passband. The edge fields below provide keyboard controls." title="Click the plot to move the nearest passband edge."></canvas>
+          <p class="spectrum-status" role="status"></p>
+        </figure>
+        <form class="pb-controls">
+          <label title="Bottom of the receive passband in hertz relative to the tuned frequency.">Lower edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
+          <label title="Top of the receive passband in hertz relative to the tuned frequency.">Upper edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
+          <button type="submit" class="pb-apply" title="Apply both edges to the receiver." disabled>Apply</button>
+          <button type="button" class="pb-restore" title="Restore the edges the receiver had before these changes." disabled>Restore original</button>
+        </form>
+        <p class="processor-note">Click the plot to move the nearest edge, or enter offsets in Hz. Lower edge must be below upper edge.</p>
+        <p class="pb-feedback" role="status" hidden></p>
       </div>
     </article>
   </template>

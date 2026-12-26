@@ -2,6 +2,7 @@
   "radio": "radio.example",
   "radiod_config": null,
   "groups": [],
+  "read_only_groups": ["radio:HFDL"],
   "tune": "/usr/local/bin/tune",
   "audio_group": "239.255.0.17",
   "bind": "127.0.0.1",

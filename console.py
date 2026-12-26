@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from groups import read_groups
-from spectrum import NOTCH_MODES, RadioSpectrum
+from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
 
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
@@ -82,6 +82,13 @@ def rtp_pcm(packet):
 class Receiver:
     def __init__(self, config, state_file, demo=False):
         self.config = config
+        read_only_groups = config.get("read_only_groups", [])
+        if not isinstance(read_only_groups, list) or any(
+            not isinstance(source, str) or not re.fullmatch(r"(?:radio|extra):.+", source)
+            for source in read_only_groups
+        ):
+            raise ValueError("read_only_groups must be a list of radio: or extra: group IDs.")
+        self.read_only_groups = frozenset(read_only_groups)
         self.state_file = state_file
         self.monitor_file = state_file.with_name(state_file.stem + ".monitor.json")
         self.names_file = state_file.with_name(state_file.stem + ".names.json")
@@ -144,8 +151,9 @@ class Receiver:
             if time.monotonic() >= self.next_group_scan:
                 self.groups = read_groups(self.config)
                 self.next_group_scan = time.monotonic() + 3
+            groups = [dict(group, readOnly=group["id"] in self.read_only_groups) for group in self.groups]
             return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
-                    "channels": [dict(row) for row in self.bank], "groups": self.groups,
+                    "channels": [dict(row) for row in self.bank], "groups": groups,
                     "monitor": [dict(row) for row in self.monitor], "names": self.names}
 
     def save(self, monitor=False):
@@ -246,6 +254,7 @@ class Receiver:
                     row.update(hz=hz, mode=mode, active=True, snr=snr, updated=time.time())
                     self.save(monitor=index >= SLOTS)
                     row.pop("sidebandOriginal", None)
+                    row.pop("passbandOverride", None)
                     return dict(row)
             except (OSError, RuntimeError):
                 with self.lock:
@@ -253,11 +262,18 @@ class Receiver:
                     self.last_command[index] = 0.0
                 raise
 
-    def set_sidebands(self, index, hz, mode, wide):
+    def set_passband(self, index, hz, mode, edges):
         if self.demo:
             raise ValueError("The live passband cannot be changed in demo mode.")
-        if type(wide) is not bool or mode not in ("usb", "lsb"):
-            raise ValueError("Select USB or LSB to change the receive passband.")
+        if mode not in MODES:
+            raise ValueError("Select a supported receive mode.")
+        if edges is not None:
+            limit = BIN_TOTAL * spectrum_bin_hz(mode) // 2
+            if (not isinstance(edges, (list, tuple)) or len(edges) != 2
+                    or any(type(edge) is not int for edge in edges)
+                    or not -limit <= edges[0] < edges[1] <= limit):
+                raise ValueError(f"Choose two ordered passband edges from −{limit} to +{limit} Hz.")
+            edges = tuple(edges)
         with self.slot_locks[index]:
             with self.lock:
                 row = self.tuners[index]
@@ -266,22 +282,23 @@ class Receiver:
                 if not row["updated"] or time.time() - row["updated"] > 7:
                     raise RuntimeError("Waiting for the radio to confirm tuning.")
                 original = row.get("sidebandOriginal")
-                if wide == (original is not None):
+                if edges == row.get("passbandOverride"):
                     return dict(row)
-            if wide:
+            if original is None:
                 frame = self.spectrum.snapshot(hz, mode, self.ssrc_base + index, include_spectrum=False)
                 band = frame["passband"]
                 if not band:
                     raise RuntimeError("The receiver has not confirmed this channel’s passband.")
                 original = (band["lowHz"], band["highHz"])
-            edges = WIDE_SIDEBANDS if wide else original
-            snr = self.command(index, hz, mode, apply=False, edges=edges)
+            applied = original if edges is None else edges
+            snr = self.command(index, hz, mode, apply=False, edges=applied)
             with self.lock:
                 row.update(snr=snr, updated=time.time())
-                if wide:
-                    row["sidebandOriginal"] = original
+                if applied != original:
+                    row.update(sidebandOriginal=original, passbandOverride=applied)
                 else:
                     row.pop("sidebandOriginal", None)
+                    row.pop("passbandOverride", None)
                 return dict(row)
 
     def reset_monitor(self, index):
@@ -295,6 +312,7 @@ class Receiver:
                 row.update(previous)
                 raise
             row.pop("sidebandOriginal", None)
+            row.pop("passbandOverride", None)
             return dict(row)
 
     def monitor_slot(self, index):
@@ -334,8 +352,8 @@ class Receiver:
             hz, mode = row["hz"], row["mode"]
             if not row["active"] or type(hz) is not int or hz < 5_000 or hz > 100_000_000:
                 raise ValueError("Tune this channel to see its RF spectrum.")
-            if mode not in NOTCH_MODES:
-                raise ValueError("The notch spectrum is available in USB, LSB, CW-U, and CW-L.")
+            if mode not in MODES:
+                raise ValueError("The spectrum is unavailable in this receive mode.")
             if not linked and (not row["updated"] or time.time() - row["updated"] > 7):
                 raise RuntimeError("Waiting for the radio to confirm tuning.")
             return hz, mode, audio_ssrc, linked
@@ -344,6 +362,7 @@ class Receiver:
         with self.slot_locks[index], self.lock:
             self.bank[index].update(active=False, snr=None, updated=None)
             self.bank[index].pop("sidebandOriginal", None)
+            self.bank[index].pop("passbandOverride", None)
             return dict(self.bank[index])
 
     def renew(self):
@@ -357,7 +376,7 @@ class Receiver:
                     continue
                 try:
                     if row["active"]:
-                        edges = WIDE_SIDEBANDS if "sidebandOriginal" in row else None
+                        edges = row.get("passbandOverride")
                         if row["updated"] is None:
                             snr = self.command(index, row["hz"], row["mode"], apply=True, edges=edges)
                         else:
@@ -516,6 +535,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected a channel command.")
             receiver = self.server.receiver
             source = command.get("source")
+            if isinstance(source, str) and source in receiver.read_only_groups:
+                self.respond({"error": "This channel group is read-only."}, 403)
+                return
             if rename:
                 row = receiver.rename_channel(source, command.get("channel"), command.get("name"))
             else:
@@ -532,8 +554,14 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "tune" and command.get("mode") in MODES:
                     row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
                 elif action == "passband":
-                    row = receiver.set_sidebands(index, frequency_hz(command.get("frequency")),
-                                                 command.get("mode"), command.get("wide"))
+                    mode = command.get("mode")
+                    if "edges" in command:
+                        edges = command["edges"]
+                    elif mode in ("usb", "lsb") and type(command.get("wide")) is bool:
+                        edges = WIDE_SIDEBANDS if command["wide"] else None
+                    else:
+                        raise ValueError("Choose lower and upper passband edges.")
+                    row = receiver.set_passband(index, frequency_hz(command.get("frequency")), mode, edges)
                 else:
                     raise ValueError("Select a supported receive mode.")
         except (TypeError, ValueError) as exc:

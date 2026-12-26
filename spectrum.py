@@ -16,12 +16,12 @@ OUTPUT_SSRC, OUTPUT_SAMPRATE, RADIO_FREQUENCY = 18, 20, 33
 SHIFT_FREQUENCY, LOW_EDGE, HIGH_EDGE, DEMOD_TYPE = 36, 39, 40, 48
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
-SPECT_DEMOD, SPECT2_DEMOD = 3, 4
-NOTCH_MODES = {"usb", "lsb", "cwu", "cwl"}
+LINEAR_DEMOD, FM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 3, 4
 BIN_HZ = 25
 BIN_TOTAL = 400
 SPECTRUM_LEASE = 100  # About two seconds at the normal 20 ms radio block size.
 RESPONSE_TIMEOUT = 0.85
+AUDIO_POLL_INTERVAL = 0.18
 LINKED_STATUS_INTERVAL = 4
 
 
@@ -67,7 +67,11 @@ def floating(fields, field, fmt="!f"):
     return result if math.isfinite(result) else None
 
 
-def command(ssrc, tag, frequency=None):
+def spectrum_bin_hz(mode):
+    return 2 * BIN_HZ if mode == "nfm" else BIN_HZ
+
+
+def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ):
     packet = bytearray([1])
 
     def add(field, value):
@@ -80,15 +84,15 @@ def command(ssrc, tag, frequency=None):
         add(DEMOD_TYPE, bytes([SPECT2_DEMOD]))
         add(RADIO_FREQUENCY, struct.pack("!d", frequency))
         add(BIN_COUNT, struct.pack("!H", BIN_TOTAL))
-        add(RESOLUTION_BW, struct.pack("!f", BIN_HZ))
+        add(RESOLUTION_BW, struct.pack("!f", bin_hz))
         add(LIFETIME, bytes([SPECTRUM_LEASE]))
     packet.append(0)
     return packet
 
 
-def spectrum_bins(fields, frequency):
+def spectrum_bins(fields, frequency, bin_hz=BIN_HZ):
     if (floating(fields, RADIO_FREQUENCY, "!d") != frequency
-            or floating(fields, RESOLUTION_BW) != BIN_HZ
+            or floating(fields, RESOLUTION_BW) != bin_hz
             or integer(fields, BIN_COUNT) != BIN_TOTAL):
         return None
     demod = integer(fields, DEMOD_TYPE)
@@ -110,7 +114,8 @@ def spectrum_bins(fields, frequency):
 
 def passband(fields, frequency, mode, linked=False):
     preset = fields.get(PRESET, b"").lower()
-    if (floating(fields, RADIO_FREQUENCY, "!d") != frequency or integer(fields, DEMOD_TYPE) != 0
+    demod = FM_DEMOD if mode == "nfm" else LINEAR_DEMOD
+    if (floating(fields, RADIO_FREQUENCY, "!d") != frequency or integer(fields, DEMOD_TYPE) != demod
             or (preset != mode.encode("ascii") and (preset or not linked))):
         return None
     low = floating(fields, LOW_EDGE)
@@ -155,6 +160,7 @@ class RadioSpectrum:
         spectrum_tag = secrets.randbits(32)
         audio_tag = secrets.randbits(32)
         powers = band = None
+        bin_hz = spectrum_bin_hz(mode)
         include_spectrum = spectrum_ssrc is not None
         discover = False
         if linked and audio_ssrc is not None:
@@ -176,37 +182,44 @@ class RadioSpectrum:
             sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
             spectrum_command = None
             if include_spectrum:
-                spectrum_command = command(spectrum_ssrc, spectrum_tag, frequency)
+                spectrum_command = command(spectrum_ssrc, spectrum_tag, frequency, bin_hz)
                 sender.sendto(spectrum_command, group)
             # Poll known manual/override tuners directly. A direct poll for a
             # missing linked SSRC can instantiate it, so discover linked channels instead.
-            if not linked:
-                sender.sendto(command(audio_ssrc, audio_tag), group)
-            elif discover:
+            audio_poll = None if linked else command(audio_ssrc, audio_tag)
+            next_audio_poll = 0
+            if discover:
                 sender.sendto(command(0xffffffff, audio_tag), group)
             retries = 2
             needs_band = audio_ssrc is not None
             deadline = time.monotonic() + RESPONSE_TIMEOUT
             while (include_spectrum and powers is None) or (needs_band and band is None) or discover:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                now = time.monotonic()
+                if now >= deadline:
                     break
-                status.settimeout(remaining)
+                wake = deadline
+                if audio_poll is not None and band is None:
+                    # radiod drops a poll if a tuning or squelch command is queued for the same channel.
+                    if now >= next_audio_poll:
+                        sender.sendto(audio_poll, group)
+                        next_audio_poll = now + AUDIO_POLL_INTERVAL
+                    wake = min(wake, next_audio_poll)
+                status.settimeout(wake - now)
                 try:
                     packet = status.recv(4096)
                 except socket.timeout:
-                    break
+                    continue
                 fields = status_fields(packet)
                 ssrc, tag = integer(fields, OUTPUT_SSRC), integer(fields, COMMAND_TAG)
                 if spectrum_command and ssrc == spectrum_ssrc and tag == spectrum_tag:
-                    powers = spectrum_bins(fields, frequency) or powers
+                    powers = spectrum_bins(fields, frequency, bin_hz) or powers
                     # The first reply after starting the pseudo-demodulator can have no bins.
                     if powers is None and retries:
                         retries -= 1
                         sender.sendto(spectrum_command, group)
                 elif not linked and ssrc == audio_ssrc and tag == audio_tag:
                     band = passband(fields, frequency, mode) or band
-                elif linked and ssrc and integer(fields, DEMOD_TYPE) == 0:
+                elif linked and ssrc and integer(fields, DEMOD_TYPE) in (LINEAR_DEMOD, FM_DEMOD):
                     if discover:
                         with self.lock:
                             self.linked_status[ssrc] = fields
@@ -214,4 +227,4 @@ class RadioSpectrum:
                         band = passband(fields, frequency, mode, linked=True) or band
         if include_spectrum and powers is None:
             raise RuntimeError("Waiting for live spectrum from the radio.")
-        return {"centerHz": frequency, "mode": mode, "binHz": BIN_HZ, "powers": powers, "passband": band}
+        return {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers, "passband": band}

@@ -5,7 +5,7 @@ from spectrum import (
     BIN_BYTE_DATA, BIN_COUNT, BIN_HZ, BIN_TOTAL, COMMAND_TAG, DEMOD_TYPE, HIGH_EDGE,
     LOW_EDGE, OUTPUT_SAMPRATE, OUTPUT_SSRC, PRESET, RADIO_FREQUENCY, RESOLUTION_BW,
     SHIFT_FREQUENCY, SPECTRUM_BASE, SPECTRUM_STEP, command, passband, spectrum_bins,
-    status_fields,
+    spectrum_bin_hz, status_fields,
 )
 
 
@@ -47,6 +47,20 @@ class SpectrumTests(unittest.TestCase):
         packet = command(123, 456)
         fields = status_fields(b"\0" + packet[1:])
         self.assertEqual(set(fields), {OUTPUT_SSRC, COMMAND_TAG})
+
+    def test_nfm_passband_and_wider_spectrum(self):
+        center = 8912000
+        bin_hz = spectrum_bin_hz("nfm")
+        self.assertEqual(bin_hz * BIN_TOTAL, 20000)
+        poll = status_fields(b"\0" + command(123, 456, center, bin_hz)[1:])
+        self.assertEqual(struct.unpack("!f", poll[RESOLUTION_BW]), (bin_hz,))
+        fields = status_fields(status(
+            (DEMOD_TYPE, b"\x01"), (PRESET, b"nfm"), (RADIO_FREQUENCY, struct.pack("!d", center)),
+            (LOW_EDGE, struct.pack("!f", -6250)), (HIGH_EDGE, struct.pack("!f", 6250)),
+            (OUTPUT_SAMPRATE, struct.pack("!H", 24000)),
+        ))
+        self.assertEqual(passband(fields, center, "nfm"),
+                         {"lowHz": -6250, "highHz": 6250, "shiftHz": 0, "sampleRate": 24000})
 
 
 if __name__ == "__main__":
