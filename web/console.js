@@ -19,6 +19,27 @@ try {
 } catch {}
 const channelSettings = Array.isArray(storage.channels) ? storage.channels : [];
 
+const portraitPhone = matchMedia("(orientation: portrait) and (max-width: 600px)");
+portraitPhone.addEventListener("change", event => {
+  if (event.matches) document.querySelector(".processor-settings:popover-open")?.hidePopover();
+});
+const landscapeFullscreen = find("landscape-fullscreen");
+if (document.fullscreenEnabled && typeof screen.orientation?.lock === "function") {
+  landscapeFullscreen.hidden = false;
+  landscapeFullscreen.addEventListener("click", async () => {
+    landscapeFullscreen.disabled = true;
+    try {
+      await document.documentElement.requestFullscreen();
+      await screen.orientation.lock("landscape");
+    } catch {
+      if (document.fullscreenElement === document.documentElement) await document.exitFullscreen().catch(() => {});
+      landscapeFullscreen.hidden = true;
+    } finally {
+      landscapeFullscreen.disabled = false;
+    }
+  });
+}
+
 function saveMix(card) {
   if (card) channelSettings[card.id - 1] = {...card.mix, solo: false, monitor: false};
   const master = Number(find("master-volume").value);
@@ -364,6 +385,7 @@ function createCard(id) {
     const panel = el.querySelector(`[data-processor=${key}]`);
     panel.id = `channel-${id}-${key}-settings`;
     button.setAttribute("popovertarget", panel.id);
+    panel.querySelector(".processor-close").setAttribute("popovertarget", panel.id);
   }
   card.spectrum = new NotchSpectrum(el.querySelector(".notch-panel"), () => spectrumTarget(card),
     () => ({enabled: mix.notch, center: mix.notchFrequency, width: mix.notchWidth, rfHz: mix.notchRfHz}),

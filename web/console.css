@@ -1,7 +1,7 @@
 :root { color-scheme: dark; --bg:#101817; --panel:#172321; --line:#334743; --ink:#eef4e9; --quiet:#a4b8ae; --accent:#b8ed77; --amber:#ffd38b; --code:"IBM Plex Mono",ui-monospace,Consolas,monospace; font:16px/1.4 system-ui,sans-serif; }
 * { box-sizing:border-box; }
 body { margin:0; background:radial-gradient(ellipse at 0 -15%,#2a4836,transparent 35rem),var(--bg); color:var(--ink); }
-main { max-width:71rem; padding:0 clamp(1rem,3vw,2.5rem); margin:auto; }
+main { --gutter:clamp(1rem,3vw,2.5rem); max-width:71rem; margin:auto; padding:env(safe-area-inset-top) max(var(--gutter),env(safe-area-inset-right)) env(safe-area-inset-bottom) max(var(--gutter),env(safe-area-inset-left)); }
 h1,h2,h3,p { margin:0; }
 button,select,input { font:inherit; }
 button,select,input[type=number],.channel-name { background:#101d1a; color:var(--ink); border:1px solid #4a6058; border-radius:.4rem; min-height:2.3rem; }
@@ -11,6 +11,7 @@ button:disabled { opacity:.43; cursor:default; }
 button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 input[type=range],input[type=checkbox] { accent-color:var(--accent); }
 [hidden] { display:none!important; }
+.landscape-notice { display:none; }
 .mast,.brand,.connection,.master,.bank-heading,.mix-toggles,footer { display:flex; align-items:center; }
 .mast { min-height:76px; justify-content:space-between; gap:.8rem; }
 .brand { gap:.8rem; }
@@ -93,7 +94,9 @@ h2 { font-size:1.1rem; font-weight:670; }
 .processor-settings:not(:popover-open) { display:none; }
 .processor-settings:popover-open { display:grid; gap:.45rem; }
 .processor-settings h4 { margin:0; font-size:.87rem; }
-.processor-heading { display:flex; align-items:center; justify-content:space-between; gap:.45rem; }
+.processor-heading { display:flex; align-items:center; gap:.55rem; }
+.processor-heading h4 { margin-inline-end:auto; }
+.processor-close { display:none; }
 @supports (position-area: block-end span-inline-start) {
   @media (min-width:671px) {
     .processor-settings { inset:auto; margin:.3rem 0; position-area:block-end span-inline-start; position-try-fallbacks:flip-block; }
@@ -109,6 +112,7 @@ h2 { font-size:1.1rem; font-weight:670; }
 .rf-spectrum { min-width:0; margin:0; }
 .rf-spectrum figcaption,.spectrum-status { font-size:.73rem; color:var(--quiet); }
 .rf-spectrum canvas { display:block; width:100%; height:10rem; margin:.2rem 0; background:#101817; border-radius:.3rem; cursor:crosshair; }
+.passband-panel canvas { cursor:ew-resize; touch-action:none; }
 .spectrum-status { min-height:2lh; }
 .pb-controls { display:flex; flex-wrap:wrap; align-items:end; gap:.35rem .5rem; }
 .pb-controls label { flex:0 1 7rem; min-width:0; }
@@ -144,5 +148,76 @@ footer { padding:1rem 0; justify-content:space-between; color:var(--quiet); gap:
   .mast { align-items:flex-start; flex-direction:column; padding:.95rem 0; }
   .master { gap:.68rem; }
   .master > div { width:100%; }
+}
+@media (orientation:portrait) and (max-width:600px) {
+  main { display:none; }
+  .landscape-notice {
+    display:grid; min-block-size:100dvh; place-content:center; justify-items:center; gap:.65rem;
+    padding:max(1.25rem,env(safe-area-inset-top)) max(1.25rem,env(safe-area-inset-right))
+      max(1.25rem,env(safe-area-inset-bottom)) max(1.25rem,env(safe-area-inset-left));
+    text-align:center;
+  }
+  .landscape-notice svg { color:var(--accent); }
+  .landscape-notice p { color:var(--quiet); }
+  .landscape-notice button { margin-top:.35rem; color:var(--accent); }
+}
+@media (orientation:landscape) and (max-height:550px) and (max-width:1100px) {
+  main { --gutter:.65rem; }
+  .mast { min-height:3rem; padding:.25rem 0; flex-direction:row; align-items:center; }
+  .brand { gap:.5rem; }
+  .brand svg { width:1.7rem; height:1.7rem; }
+  .brand p { font-size:.65rem; }
+  .mast h1 { font-size:1.45rem; }
+  .connection { padding:.25rem .5rem; }
+  .master { padding:.35rem .5rem; gap:.4rem .65rem; }
+  .master > div { width:auto; flex:1 1 8rem; }
+  .master button,.source-toolbar select { min-height:2rem; }
+  .master-range { width:clamp(6rem,22vw,9rem); }
+  .bank-heading { margin:.45rem 0 .25rem; }
+  .source-toolbar { padding:.25rem .4rem; margin-bottom:.3rem; }
+  .channels { container-type:inline-size; }
+  .channel {
+    --channel-field-width:5.75rem;
+    display:grid; grid-template-columns:minmax(0,1fr) max-content;
+    grid-template-areas:"identity tuning" "identity tuning" "identity tuning" "identity tuning" "mix processors";
+    align-items:center; gap:.12rem .45rem; padding:.3rem .4rem;
+  }
+  .channel-main { display:contents; }
+  .channel-head,.tuning { grid-template-rows:subgrid; align-self:stretch; row-gap:normal; }
+  .channel-head { grid-area:identity; padding:0; min-height:0; }
+  .channel-identity { grid-row:1; align-self:end; }
+  .channel-readings { grid-row:2; align-self:end; }
+  .channel-name-error,.channel-error { grid-row:3; }
+  .channel-head .meter { grid-row:4; }
+  .tuning { grid-area:tuning; grid-template-columns:var(--channel-field-width) 4.15rem max-content max-content; }
+  .tuning label { grid-row:1 / 3; grid-template-rows:subgrid; align-self:stretch; align-items:end; row-gap:normal; }
+  .tuning label :is(input,select),.tuning button { grid-row:2; }
+  .mix-controls { grid-area:mix; width:100%; justify-self:stretch; grid-template-columns:max-content repeat(2,minmax(0,1fr)); }
+  .pan-fader { grid-column:auto; }
+  .processor-buttons { grid-area:processors; position:static; justify-self:end; }
+  .processor-button { width:2.25rem; }
+  .tuning input,.tuning select,.tuning button,.mix-toggles button,.processor-button,.channel-name { min-height:2.125rem; }
+  .channel-name,.tuning input,.tuning select { block-size:2.125rem; }
+  .processor-settings {
+    position:fixed; position-area:none; inset:0; margin:auto;
+    max-width:calc(100% - 1.3rem - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height:calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .processor-close { display:block; min-height:2.125rem; padding:.25rem .6rem; font-size:.78rem; }
+  .rf-spectrum canvas { height:clamp(5.5rem,38dvh,10rem); }
+  @container (min-width:39.5rem) {
+    .channel.is-linked {
+      grid-template-areas:"identity tuning mix processors" "identity tuning mix processors"
+        "identity tuning mix processors" "identity tuning mix processors";
+      grid-template-columns:minmax(7rem,1fr) max-content minmax(11rem,1.35fr) max-content;
+    }
+  }
+  @container (min-width:52rem) {
+    .channel:not(.is-linked) {
+      grid-template-areas:"identity tuning mix processors" "identity tuning mix processors"
+        "identity tuning mix processors" "identity tuning mix processors";
+      grid-template-columns:minmax(7rem,1fr) max-content minmax(11rem,1.35fr) max-content;
+    }
+  }
 }
 @media(prefers-reduced-motion:reduce) { .meter i { transition:none; } }

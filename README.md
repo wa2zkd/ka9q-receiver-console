@@ -6,6 +6,8 @@ A browser receiver and stereo mixer for ka9q-radio. The channel bank follows the
 
 Open `http://localhost:8089` on the receiver or use its LAN address after enabling LAN access. In **Source**, choose **Manual tuners** to set any channel's frequency in kHz and select USB, LSB, AM, SAM, CW-U, CW-L, or NFM. Press **Tune** for each channel you want. Tune requests are confirmed by radiod. The initial frequencies are editable examples.
 
+On a phone, turn the screen sideways to open the console. Where the browser supports orientation locking, **Open in landscape** switches to fullscreen landscape.
+
 Choose a named **Source** to see and listen to every channel in that radiod group. Each channel appears as a compact row. The console remembers your source in the browser and opens **MONITOR** by default when available.
 
 In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
@@ -20,7 +22,7 @@ Press **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) to open
 
 The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
 
-Press **PB** on a tuned manual or saved MONITOR channel to open the live passband spectrum. Click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
+Press **PB** on a tuned manual or saved MONITOR channel to open the live passband spectrum. Drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
 
 In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
@@ -51,6 +53,8 @@ Set `"read_only_groups": ["radio:HFDL"]` in `~/.local/share/ka9q-receiver-consol
 Linked groups such as HFDL already use the frequencies and modes configured in radiod. The read-only setting also protects shared channel names and blocks changes to tuning, defaults, and the receive passband wherever the console provides those controls. Every listener can still play audio, use the spectrum and audio processors, and adjust their own mix. The lock applies to requests made through the console.
 
 ## Install and troubleshoot
+
+See [INSTALL.md](INSTALL.md) for LAN and WAN setup, port forwarding, and read-only group configuration.
 
 The service uses Python 3.9 or newer, systemd, and [ka9q-radio](https://github.com/ka9q/ka9q-radio)'s `tune` executable. Run `sh ./install-user.sh` as your normal Linux user. This puts `config.json` in `~/.local/share/ka9q-receiver-console/` and preserves any existing settings.
 

@@ -1,0 +1,107 @@
+# Install KA9Q Receiver Console
+
+## Install on the receiver
+
+Run the console on the Linux host running radiod. It needs Python 3.9 or newer, systemd user services, and the [ka9q-radio](https://github.com/ka9q/ka9q-radio) `tune` executable.
+
+Run these commands as the Linux account that will run the console.
+
+```sh
+git clone https://github.com/wa2zkd/ka9q-receiver-console.git
+cd ka9q-receiver-console
+sh ./install-user.sh
+nano ~/.local/share/ka9q-receiver-console/config.json
+```
+
+Set `radio` to your radiod status multicast group and `tune` to the full path to the executable. To load named groups such as HFDL and MONITOR, set `radiod_config` to the active radiod configuration file. For PCM sources defined in the console itself, see [Add a group](README.md#add-a-group).
+
+The installer enables and starts `ka9q-receiver-console.service` for this user. Running it from a newer checkout replaces the application files and preserves an existing `config.json`. After editing the settings, restart the service as the same user.
+
+```sh
+systemctl --user restart ka9q-receiver-console.service
+systemctl --user status ka9q-receiver-console.service --no-pager
+```
+
+Open `http://localhost:8089/` on the receiver to confirm the default local connection.
+
+## Access from the LAN
+
+1. Give the receiver a stable LAN IPv4 address, for example through a DHCP reservation in the router.
+2. Edit the existing `config.json` and set the following keys. Replace `192.168.1.50` with your receiver's address and keep the other settings in the file.
+
+   ```json
+   {
+     "bind": "0.0.0.0",
+     "port": 8089,
+     "allowed_hosts": ["localhost:8089", "127.0.0.1:8089", "192.168.1.50:8089"]
+   }
+   ```
+
+3. If the receiver has a firewall, allow inbound TCP port `8089` from the trusted LAN. Restart the user service.
+4. Open `http://192.168.1.50:8089/` from a second device on the LAN. If you prefer a local DNS name, add its exact name and port to `allowed_hosts` as well.
+
+`allowed_hosts` lists the address and port the browser uses to reach the console. Entries contain just the hostname or IP and the port, without a URL scheme or path. The console accepts plain HTTP and has no login. Listeners who can reach it can change shared settings on editable channels.
+
+## Access from outside the LAN
+
+For private remote access, use a VPN that can reach the receiver. Connect to the VPN and open the LAN URL above. If you use a separate VPN address for the receiver, add that address and port to `allowed_hosts` and allow the VPN traffic in the receiver's firewall.
+
+### Direct IPv4 port forwarding
+
+Direct forwarding exposes the console over plain HTTP to anyone the router allows through. Even with HFDL and MONITOR locked, visitors can still use Manual tuners. Use the VPN option when you want access limited to authorized listeners.
+
+1. Verify LAN access first. The router needs a public IPv4 address that accepts inbound connections. If the router's WAN address belongs to an upstream router you control, forward through that router too. If your ISP uses carrier-grade NAT, ask for a public IPv4 address or use a VPN that works behind carrier-grade NAT. The range `100.64.0.0/10` is commonly used for ISP-side shared addressing. [RFC 6598](https://www.rfc-editor.org/rfc/rfc6598.html)
+2. Choose the public hostname or IP address visitors will use. For a changing public IP, use a DNS name that updates with it. This example uses `receiver.example.net` and external port `18089`.
+3. In the router, forward **external TCP 18089** to **192.168.1.50 TCP 8089**. The browser audio and spectra use the same HTTP port. Keep the radio's multicast ports on the LAN. [Router port-forwarding example](https://www.tp-link.com/us/support/faq/1379/)
+4. Add the public hostname and **external** port to `allowed_hosts`, keeping the existing LAN entries. The router forwards traffic to port `8089`, and the browser uses `receiver.example.net:18089` in its request.
+
+   ```json
+   {
+     "allowed_hosts": [
+       "localhost:8089",
+       "127.0.0.1:8089",
+       "192.168.1.50:8089",
+       "receiver.example.net:18089"
+     ]
+   }
+   ```
+
+5. Restart the console. Open `http://receiver.example.net:18089/` from outside your LAN, for example on a phone with Wi-Fi turned off. This also avoids relying on whether your router supports reaching its public address from inside the LAN.
+
+## Make HFDL or another group read-only
+
+Add `read_only_groups` to the existing `config.json`. The example supplied with a new installation already includes HFDL. Existing installations keep their previous configuration and may need this key added.
+
+```json
+{
+  "read_only_groups": ["radio:HFDL"]
+}
+```
+
+| Group | ID to add to `read_only_groups` |
+| --- | --- |
+| Radiod section `[HFDL]` | `radio:HFDL` |
+| Radiod section `[MONITOR]` | `radio:MONITOR` |
+| Radiod section `[Utility]` | `radio:Utility` |
+| Entry named `My group` in the console's `groups` list | `extra:My group` |
+
+Use the exact section or group name, including case. To list the IDs the running console sees, run this on the receiver with the default local address.
+
+```sh
+curl -fsS http://127.0.0.1:8089/api/status |
+  python3 -c 'import json, sys; print("\n".join(group["id"] for group in json.load(sys.stdin)["groups"]))'
+```
+
+Restart the service and choose the group under **Source**. The console shows **Read-only** and rejects attempts to change the group's shared channel names, frequencies, modes, or passbands. When you lock MONITOR, its saved overrides stay in effect and the server also blocks requests to reset them. Listeners can still play audio and use the mixer, spectrum, and audio filters.
+
+The server enforces the lock for all visitors. Manual tuners are separate from named groups and remain editable.
+
+## Troubleshoot access
+
+- **403 Forbidden when opening the console** usually means the URL's hostname and port are missing from `allowed_hosts`. For WAN access, use the public hostname and external port.
+- **Connection refused or timed out** points to the service, its listening address, the firewall, or the router. Test from the receiver, then on the LAN, then from cellular data or another outside connection.
+- **The group is missing.** Check that the console can read the active `radiod_config` and that the feed meets [the group requirements](README.md#add-a-group).
+
+```sh
+journalctl --user -u ka9q-receiver-console.service -n 30 --no-pager
+```

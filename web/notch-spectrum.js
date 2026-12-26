@@ -7,7 +7,6 @@ class SpectrumView {
     this.status = panel.querySelector(".spectrum-status");
     this.targetFor = targetFor;
     this.updateBand = updateBand;
-    this.canvas.addEventListener("click", event => this.pick(event));
     panel.addEventListener("toggle", () => this.sync());
   }
 
@@ -69,18 +68,16 @@ class SpectrumView {
     request.timer = setTimeout(() => void this.poll(request), interval);
   }
 
-  pick(event) {
+  offsetAt(event, insidePlot = true) {
     const target = this.targetFor();
-    if (!this.frame || !this.geometry || target.key !== this.view?.key) return;
+    if (!this.frame || !this.geometry || target.key !== this.view?.key) return null;
     const bounds = this.canvas.getBoundingClientRect();
     const x = event.clientX - bounds.left;
     const y = event.clientY - bounds.top;
     const {left, right, top, bottom, span} = this.geometry;
-    if (x < left || x > right || y < top || y > bottom) return;
-    const offset = Math.round((x - left) / (right - left) * 2 * span - span);
-    this.selectOffset(offset);
-    this.showFrameStatus();
-    this.draw();
+    if (insidePlot && (x < left || x > right || y < top || y > bottom)) return null;
+    const fraction = (Math.max(left, Math.min(right, x)) - left) / (right - left);
+    return Math.round(fraction * 2 * span - span);
   }
 
   draw() {
@@ -152,6 +149,13 @@ class NotchSpectrum extends SpectrumView {
     super(panel, targetFor, updateBand);
     this.readNotch = readNotch;
     this.setNotch = setNotch;
+    this.canvas.addEventListener("click", event => {
+      const offset = this.offsetAt(event);
+      if (offset === null) return;
+      this.setNotch(this.frame.centerHz + offset);
+      this.showFrameStatus();
+      this.draw();
+    });
   }
 
   showFrameStatus() {
@@ -165,10 +169,6 @@ class NotchSpectrum extends SpectrumView {
       message = audio === null ? `Notch at ${rf} kHz is on standby.` : `Notch at ${rf} kHz is active (${audio} Hz audio).`;
     }
     this.notice(`${center} kHz · ${message}`);
-  }
-
-  selectOffset(offset) {
-    this.setNotch(this.frame.centerHz + offset);
   }
 
   drawOverlay(ctx, {x, top, bottom, span}) {
@@ -208,6 +208,12 @@ class PassbandSpectrum extends SpectrumView {
     this.restore = panel.querySelector(".pb-restore");
     this.feedback = panel.querySelector(".pb-feedback");
     this.edited = false;
+    this.drag = null;
+    this.canvas.addEventListener("pointerdown", event => this.beginDrag(event));
+    this.canvas.addEventListener("pointermove", event => this.moveDrag(event));
+    this.canvas.addEventListener("pointerup", event => this.endDrag(event));
+    this.canvas.addEventListener("pointercancel", event => this.cancelDrag(event));
+    this.canvas.addEventListener("lostpointercapture", event => this.cancelDrag(event));
     for (const input of this.inputs) {
       input.addEventListener("input", () => this.edit());
     }
@@ -227,6 +233,9 @@ class PassbandSpectrum extends SpectrumView {
   }
 
   resetDraft() {
+    const pointer = this.drag?.pointer;
+    this.drag = null;
+    if (pointer !== undefined && this.canvas.hasPointerCapture(pointer)) this.canvas.releasePointerCapture(pointer);
     this.edited = false;
     this.feedback.hidden = true;
   }
@@ -242,13 +251,43 @@ class PassbandSpectrum extends SpectrumView {
     this.draw();
   }
 
-  selectOffset(offset) {
-    const band = this.frame.passband;
-    if (!band) return;
+  beginDrag(event) {
+    if (!event.isPrimary || event.button !== 0 || this.drag || !this.frame?.passband) return;
+    const offset = this.offsetAt(event);
+    if (offset === null) return;
     const [low, high] = this.edges();
-    const index = !Number.isFinite(low) || (Number.isFinite(high) && offset <= (low + high) / 2) ? 0 : 1;
-    this.inputs[index].value = offset;
+    const edge = !Number.isFinite(low) || (Number.isFinite(high) && offset <= (low + high) / 2) ? 0 : 1;
+    this.drag = {pointer: event.pointerId, edge, values: this.inputs.map(input => input.value), edited: this.edited};
+    this.canvas.setPointerCapture(event.pointerId);
+    this.updateControls();
+  }
+
+  moveDrag(event) {
+    if (this.drag?.pointer !== event.pointerId || !this.frame?.passband) return;
+    const offset = this.offsetAt(event, false);
+    if (offset === null) return;
+    const {edge} = this.drag;
+    const other = this.inputs[1 - edge].valueAsNumber;
+    const bound = edge === 0 ? Math.min(offset, other - 1) : Math.max(offset, other + 1);
+    this.inputs[edge].value = Number.isFinite(other) ? bound : offset;
     this.edit();
+  }
+
+  endDrag(event) {
+    if (this.drag?.pointer !== event.pointerId) return;
+    this.moveDrag(event);
+    this.drag = null;
+    this.updateControls();
+  }
+
+  cancelDrag(event) {
+    if (this.drag?.pointer !== event.pointerId) return;
+    const {values, edited} = this.drag;
+    this.drag = null;
+    this.edited = edited;
+    this.inputs.forEach((input, index) => { input.value = values[index]; });
+    this.showFrameStatus();
+    this.draw();
   }
 
   showFrameStatus() {
@@ -275,8 +314,9 @@ class PassbandSpectrum extends SpectrumView {
     const [low, high] = this.edges();
     const valid = this.inputs.every(input => input.validity.valid) && low < high;
     for (const input of this.inputs) input.disabled = !band;
-    this.apply.disabled = !band || !this.edited || !valid || (low === band.lowHz && high === band.highHz);
-    this.restore.disabled = !this.view || !this.hasOverride();
+    this.apply.disabled = !band || Boolean(this.drag) || !this.edited || !valid ||
+      (low === band.lowHz && high === band.highHz);
+    this.restore.disabled = !this.view || Boolean(this.drag) || !this.hasOverride();
   }
 
   draw() {
@@ -285,17 +325,23 @@ class PassbandSpectrum extends SpectrumView {
   }
 
   drawOverlay(ctx, {x, top, bottom, span}) {
-    if (!this.edited) return;
+    const band = this.frame.passband;
+    if (!band) return;
     const [low, high] = this.edges();
     if (!(low < high && low >= -span && high <= span)) return;
-    ctx.fillStyle = "#84baff38";
-    ctx.fillRect(x(low), top, x(high) - x(low), bottom - top);
-    ctx.strokeStyle = "#84baff";
-    ctx.setLineDash([4, 3]);
+    const pending = this.edited && (low !== band.lowHz || high !== band.highHz);
+    if (pending) {
+      ctx.fillStyle = "#84baff38";
+      ctx.fillRect(x(low), top, x(high) - x(low), bottom - top);
+    }
+    ctx.strokeStyle = ctx.fillStyle = pending ? "#84baff" : "#b8ed77";
+    ctx.setLineDash(pending ? [4, 3] : []);
     ctx.beginPath();
     for (const edge of [low, high]) {
-      ctx.moveTo(x(edge), top);
-      ctx.lineTo(x(edge), bottom);
+      const position = x(edge);
+      ctx.moveTo(position, top);
+      ctx.lineTo(position, bottom);
+      ctx.fillRect(position - 4, (top + bottom) / 2 - 8, 8, 16);
     }
     ctx.stroke();
     ctx.setLineDash([]);
