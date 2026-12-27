@@ -51,7 +51,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.06</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.07</code></span>
     </footer>
   </main>
 
@@ -107,7 +107,7 @@
             <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
             <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
             <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
-            <button type="button" class="processor-button" data-settings="passband" aria-label="PB (Passband tuning)" title="Show the live spectrum and set the receive passband edges." disabled>PB</button>
+            <button type="button" class="processor-button" data-settings="more" aria-label="More channel settings" title="Open the floating passband and AGC panel." disabled>More</button>
           </div>
         </div>
       </div>
@@ -166,24 +166,58 @@
         </div>
         <p class="processor-note notch-note" hidden>Available in USB, LSB, CW-U, and CW-L.</p>
       </div>
-      <div class="processor-settings passband-panel" data-processor="passband" popover="auto" role="group" aria-label="Passband tuning">
+      <div class="processor-settings passband-panel" data-processor="more" popover="auto" role="dialog" aria-label="More channel settings">
         <div class="processor-heading">
-          <h4>Passband tuning</h4>
-          <button type="button" class="processor-close" popovertargetaction="hide" title="Close passband tuning.">Close</button>
+          <h4 class="more-title">Channel settings</h4>
+          <button type="button" class="processor-close" popovertargetaction="hide" title="Close the floating channel settings panel.">Close</button>
         </div>
-        <figure class="rf-spectrum">
-          <figcaption title="Power around the tuned frequency. Green shows the live passband and blue previews your selected edges.">RF spectrum · offset in kHz</figcaption>
-          <canvas role="img" aria-label="Live radio spectrum and draggable passband edges. The edge fields below provide keyboard controls." title="Drag either passband edge, or click the plot to move the nearest edge."></canvas>
-          <p class="spectrum-status" role="status" title="The tuned frequency and the passband edges confirmed by the receiver."></p>
-        </figure>
-        <form class="pb-controls">
-          <label title="Bottom of the receive passband in hertz relative to the tuned frequency.">Lower edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
-          <label title="Top of the receive passband in hertz relative to the tuned frequency.">Upper edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
-          <button type="submit" class="pb-apply" title="Apply both edges to the receiver." disabled>Apply</button>
-          <button type="button" class="pb-restore" title="Restore the edges the receiver had before these changes." disabled>Restore original</button>
-        </form>
-        <p class="processor-note">Drag either edge, click to move the nearest edge, or enter offsets in Hz. Press Apply to tune the receiver.</p>
-        <p class="pb-feedback" role="status" hidden></p>
+        <div class="more-settings">
+          <section aria-label="Passband tuning">
+            <h5>Passband (PB)</h5>
+            <figure class="rf-spectrum">
+              <figcaption title="Power around the tuned frequency. Green shows the live passband and blue previews your selected edges.">RF spectrum · offset in kHz</figcaption>
+              <canvas role="img" aria-label="Live radio spectrum and draggable passband edges. The edge fields below provide keyboard controls." title="Drag either passband edge, or click the plot to move the nearest edge."></canvas>
+              <p class="spectrum-status" role="status" title="The tuned frequency and the passband edges confirmed by the receiver."></p>
+            </figure>
+            <form class="pb-controls">
+              <label title="Bottom of the receive passband in hertz relative to the tuned frequency.">Lower edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
+              <label title="Top of the receive passband in hertz relative to the tuned frequency.">Upper edge (Hz)<input class="pb-edge" type="number" step="1" required disabled></label>
+              <button type="submit" class="pb-apply" title="Apply both edges to the receiver." disabled>Apply</button>
+              <button type="button" class="pb-restore" title="Restore the edges the receiver had before these changes." disabled>Restore original</button>
+            </form>
+            <p class="processor-note">Drag either edge, click the plot, or enter offsets in Hz. Press Apply to tune the receiver.</p>
+            <p class="pb-feedback" role="status" hidden></p>
+          </section>
+          <section aria-label="Automatic gain control">
+            <h5>AGC</h5>
+            <div class="agc-options" role="group" aria-label="AGC modes" title="Choose a preset to apply its hang time and recovery rate immediately.">
+              <button type="button" data-agc-profile="slow" aria-label="SLOW" aria-pressed="false" title="Apply SLOW with a 1.5-second hang and 6 dB/s recovery." disabled>SLOW
+                <span class="agc-timing">1.5 s · 6 dB/s</span>
+              </button>
+              <button type="button" data-agc-profile="med" aria-label="MED" aria-pressed="false" title="Apply MED with a 1.1-second hang and 20 dB/s recovery." disabled>MED
+                <span class="agc-timing">1.1 s · 20 dB/s</span>
+              </button>
+              <button type="button" data-agc-profile="fast" aria-label="FAST" aria-pressed="false" title="Apply FAST with a 0.2-second hang and 50 dB/s recovery." disabled>FAST
+                <span class="agc-timing">0.2 s · 50 dB/s</span>
+              </button>
+              <button type="button" class="agc-manual" aria-expanded="false" title="Show or hide the manual AGC controls." disabled>MANUAL</button>
+            </div>
+            <p class="processor-note agc-levels" title="Presets keep the current headroom and threshold. Use MANUAL to change them." hidden></p>
+            <form class="agc-manual-fields" aria-label="Manual AGC settings" hidden>
+              <label title="Choose whether gain is adjusted automatically.">AGC
+                <select class="agc-state"><option value="on">On</option><option value="off">Off</option></select>
+              </label>
+              <label title="Set the gain in decibels when AGC is off.">Gain (dB)<input data-agc-field="gain" type="number" min="-120" max="120" step="any" disabled></label>
+              <label title="Target receiver output level relative to digital full scale.">Headroom (dBFS)<input data-agc-field="headroom" type="number" min="-120" max="0" step="any"></label>
+              <label title="Output level relative to headroom below which AGC stops increasing gain.">Threshold (dB)<input data-agc-field="threshold" type="number" min="-120" max="0" step="any"></label>
+              <label title="Delay after a signal drops before gain starts recovering.">Hang time (s)<input data-agc-field="hang" type="number" min="0" max="60" step="any"></label>
+              <label title="How quickly gain recovers after the hang time.">Recovery rate (dB/s)<input data-agc-field="recovery" type="number" min="0" max="120" step="any"></label>
+              <button type="submit" class="agc-apply" title="Apply and save the manual AGC entries for this receiver channel." disabled>Apply manual settings</button>
+            </form>
+            <p class="processor-note agc-status" role="status" title="The saved AGC profile and its current on/off state."></p>
+            <p class="agc-feedback" role="alert" hidden></p>
+          </section>
+        </div>
       </div>
     </article>
   </template>

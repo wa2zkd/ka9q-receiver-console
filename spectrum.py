@@ -14,6 +14,7 @@ STATUS_PORT = 5006
 COMMAND_TAG, BIN_BYTE_DATA, SPECTRUM_BASE = 1, 9, 11
 OUTPUT_SSRC, OUTPUT_SAMPRATE, RADIO_FREQUENCY = 18, 20, 33
 SHIFT_FREQUENCY, LOW_EDGE, HIGH_EDGE, DEMOD_TYPE = 36, 39, 40, 48
+AGC_ENABLE, HEADROOM, AGC_HANGTIME, AGC_RECOVERY_RATE, AGC_THRESHOLD, GAIN = 62, 63, 64, 65, 67, 68
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
 LINEAR_DEMOD, FM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 3, 4
@@ -23,6 +24,8 @@ SPECTRUM_LEASE = 100  # About two seconds at the normal 20 ms radio block size.
 RESPONSE_TIMEOUT = 0.85
 AUDIO_POLL_INTERVAL = 0.18
 LINKED_STATUS_INTERVAL = 4
+AGC_FIELDS = {"gain": GAIN, "headroom": HEADROOM, "threshold": AGC_THRESHOLD,
+              "hang": AGC_HANGTIME, "recovery": AGC_RECOVERY_RATE}
 
 
 def status_fields(packet):
@@ -71,7 +74,7 @@ def spectrum_bin_hz(mode):
     return 2 * BIN_HZ if mode == "nfm" else BIN_HZ
 
 
-def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ):
+def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None):
     packet = bytearray([1])
 
     def add(field, value):
@@ -86,6 +89,11 @@ def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ):
         add(BIN_COUNT, struct.pack("!H", BIN_TOTAL))
         add(RESOLUTION_BW, struct.pack("!f", bin_hz))
         add(LIFETIME, bytes([SPECTRUM_LEASE]))
+    if agc is not None:
+        add(AGC_ENABLE, bytes([agc["enabled"]]))
+        for name, field in AGC_FIELDS.items():
+            if name in agc and (name != "gain" or not agc["enabled"]):
+                add(field, struct.pack("!f", agc[name]))
     packet.append(0)
     return packet
 
@@ -129,6 +137,18 @@ def passband(fields, frequency, mode, linked=False):
     return {"lowHz": low, "highHz": high, "shiftHz": shift or 0, "sampleRate": rate}
 
 
+def agc_status(fields):
+    enabled = integer(fields, AGC_ENABLE)
+    if integer(fields, DEMOD_TYPE) != LINEAR_DEMOD or enabled not in (0, 1):
+        return None
+    settings = {"enabled": bool(enabled)}
+    for name, field in AGC_FIELDS.items():
+        value = floating(fields, field)
+        if value is not None:
+            settings[name] = value
+    return settings
+
+
 class RadioSpectrum:
     """Bound concurrent snapshots and reuse a small number of leased spectrum SSRCs."""
 
@@ -152,14 +172,27 @@ class RadioSpectrum:
         finally:
             self.slots.put_nowait(spectrum_ssrc)
 
-    def poll(self, frequency, mode, audio_ssrc, spectrum_ssrc, linked):
+    def set_agc(self, frequency, mode, audio_ssrc, settings):
+        try:
+            actual = self.poll(frequency, mode, audio_ssrc, None, False, agc=settings)["agc"]
+        except OSError:
+            raise RuntimeError("Could not connect to radiod to set AGC.") from None
+        if not actual or actual["enabled"] != settings["enabled"]:
+            raise RuntimeError("Radiod did not confirm the requested AGC state.")
+        # radiod reports hang, threshold, and recovery only while AGC is enabled.
+        fields = ("headroom", "threshold", "hang", "recovery") if actual["enabled"] else ("headroom", "gain")
+        for field in fields:
+            if field in settings and (field not in actual or abs(actual[field] - settings[field]) > 0.05):
+                raise RuntimeError(f"Radiod did not confirm the requested AGC {field}.")
+
+    def poll(self, frequency, mode, audio_ssrc, spectrum_ssrc, linked, agc=None):
         address = socket.gethostbyname(self.radio)
         if not ipaddress.IPv4Address(address).is_multicast:
             raise RuntimeError("Spectrum needs an IPv4 radiod status group.")
         group = (address, STATUS_PORT)
         spectrum_tag = secrets.randbits(32)
         audio_tag = secrets.randbits(32)
-        powers = band = None
+        powers = band = confirmed_agc = None
         bin_hz = spectrum_bin_hz(mode)
         include_spectrum = spectrum_ssrc is not None
         discover = False
@@ -172,7 +205,7 @@ class RadioSpectrum:
                     discover = True
                 band = passband(self.linked_status.get(audio_ssrc, {}), frequency, mode, linked=True)
         if not include_spectrum and linked and not discover:
-            return {"centerHz": frequency, "mode": mode, "passband": band}
+            return {"centerHz": frequency, "mode": mode, "passband": band, "agc": None}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as status, \
                 socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             status.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -186,7 +219,7 @@ class RadioSpectrum:
                 sender.sendto(spectrum_command, group)
             # Poll known manual/override tuners directly. A direct poll for a
             # missing linked SSRC can instantiate it, so discover linked channels instead.
-            audio_poll = None if linked else command(audio_ssrc, audio_tag)
+            audio_poll = None if linked else command(audio_ssrc, audio_tag, agc=agc)
             next_audio_poll = 0
             if discover:
                 sender.sendto(command(0xffffffff, audio_tag), group)
@@ -218,7 +251,10 @@ class RadioSpectrum:
                         retries -= 1
                         sender.sendto(spectrum_command, group)
                 elif not linked and ssrc == audio_ssrc and tag == audio_tag:
-                    band = passband(fields, frequency, mode) or band
+                    matched_band = passband(fields, frequency, mode)
+                    if matched_band:
+                        band = matched_band
+                        confirmed_agc = agc_status(fields)
                 elif linked and ssrc and integer(fields, DEMOD_TYPE) in (LINEAR_DEMOD, FM_DEMOD):
                     if discover:
                         with self.lock:
@@ -227,4 +263,5 @@ class RadioSpectrum:
                         band = passband(fields, frequency, mode, linked=True) or band
         if include_spectrum and powers is None:
             raise RuntimeError("Waiting for live spectrum from the radio.")
-        return {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers, "passband": band}
+        return {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers,
+                "passband": band, "agc": confirmed_agc}

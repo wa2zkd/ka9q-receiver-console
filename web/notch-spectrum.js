@@ -217,7 +217,7 @@ class PassbandSpectrum extends SpectrumView {
     for (const input of this.inputs) {
       input.addEventListener("input", () => this.edit());
     }
-    panel.querySelector("form").addEventListener("submit", event => {
+    panel.querySelector(".pb-controls").addEventListener("submit", event => {
       event.preventDefault();
       if (!this.apply.disabled) void setPassband(this.edges());
     });

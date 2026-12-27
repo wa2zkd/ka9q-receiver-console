@@ -3,6 +3,7 @@
 const find = id => document.getElementById(id);
 const cards = [];
 const MONITOR_GROUP = "radio:MONITOR";
+const AGC_MODES = new Set(["am", "sam", "usb", "lsb", "cwu", "cwl"]);
 const SOURCE_SETTING = "ka9q-channel-bank-source";
 const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
@@ -118,6 +119,86 @@ function bothSidebands(radio) {
   return radio?.passbandOverride?.[0] === -5000 && radio.passbandOverride[1] === 5000;
 }
 
+function canAdjustAgc(card) {
+  return AGC_MODES.has(card.radio?.mode) && canAdjustPassband(card.radio) && Boolean(spectrumTarget(card, true).url);
+}
+
+function syncAgc(card) {
+  const {agc, radio} = card;
+  const ready = canAdjustAgc(card);
+  const saved = radio?.agc;
+  const live = card.pbSpectrum.frame?.agc;
+  const enabled = live?.enabled ?? saved?.enabled;
+  if (ready && !agc.edited && !agc.form.hidden) {
+    if (enabled !== undefined) agc.state.value = enabled ? "on" : "off";
+    for (const input of agc.inputs) {
+      const key = input.dataset.agcField;
+      const value = saved?.[key] ?? live?.[key];
+      if (document.activeElement !== input) input.value = Number.isFinite(value) ? Number(value.toFixed(3)) : "";
+    }
+  }
+  for (const button of agc.presets) {
+    button.disabled = !ready;
+    button.setAttribute("aria-pressed", String(button.dataset.agcProfile === saved?.profile));
+  }
+  agc.manual.disabled = !ready;
+  agc.manual.classList.toggle("is-active", saved?.profile === "manual");
+  agc.apply.disabled = agc.state.disabled = !ready;
+  const manualGain = agc.state.value === "off";
+  for (const input of agc.inputs) input.disabled = !ready || (input === agc.gain && !manualGain);
+  agc.gain.required = manualGain;
+  const status = card.busy ? "Applying receiver settings…" :
+    !radio?.active ? "Tune this channel to set AGC." :
+    !AGC_MODES.has(radio.mode) ? "AGC is available in AM, SAM, USB, LSB, CW-U, and CW-L." :
+    !ready ? "Waiting for the tuned channel." :
+    enabled === undefined ? "Waiting for radiod AGC status…" :
+    `${saved ? saved.profile.toUpperCase() : "Receiver preset"} · AGC ${enabled ? "on" : "off"}`;
+  if (agc.status.textContent !== status) agc.status.textContent = status;
+  const levels = [];
+  const headroom = live?.headroom ?? saved?.headroom;
+  const threshold = live?.threshold ?? saved?.threshold;
+  if (Number.isFinite(headroom)) levels.push(`Headroom ${Number(headroom.toFixed(2))} dBFS`);
+  if (Number.isFinite(threshold)) levels.push(`Threshold ${Number(threshold.toFixed(2))} dB`);
+  const levelText = levels.join(" · ");
+  agc.levels.hidden = !ready || !agc.form.hidden || !levelText;
+  if (agc.levels.textContent !== levelText) agc.levels.textContent = levelText;
+}
+
+function setupAgc(card) {
+  const {el} = card;
+  const form = el.querySelector(".agc-manual-fields");
+  const agc = card.agc = {
+    form, inputs: [...form.querySelectorAll("[data-agc-field]")], state: form.querySelector(".agc-state"),
+    gain: form.querySelector("[data-agc-field=gain]"), apply: form.querySelector(".agc-apply"),
+    manual: el.querySelector(".agc-manual"), presets: [...el.querySelectorAll("[data-agc-profile]")],
+    status: el.querySelector(".agc-status"), levels: el.querySelector(".agc-levels"),
+    feedback: el.querySelector(".agc-feedback"), edited: false,
+  };
+  form.id = `channel-${card.id}-agc-fields`;
+  agc.manual.setAttribute("aria-controls", form.id);
+  agc.manual.addEventListener("click", () => {
+    form.hidden = !form.hidden;
+    agc.manual.setAttribute("aria-expanded", String(!form.hidden));
+    syncAgc(card);
+  });
+  for (const button of agc.presets) {
+    button.addEventListener("click", () => void command(card, "agc", {profile: button.dataset.agcProfile}));
+  }
+  form.addEventListener("input", () => {
+    agc.edited = true;
+    agc.feedback.hidden = true;
+    syncAgc(card);
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const settings = {profile: "manual", enabled: agc.state.value === "on"};
+    for (const input of agc.inputs) {
+      if (!input.disabled && input.value !== "") settings[input.dataset.agcField] = input.valueAsNumber;
+    }
+    void command(card, "agc", settings);
+  });
+}
+
 function currentNotchBand(card) {
   return card.notchBand && performance.now() - card.notchBand.received < 6500 ? card.notchBand.band : null;
 }
@@ -196,20 +277,21 @@ function processingUI(card) {
   sidebands.title = card.radio?.locked ? "This group’s receive passband is read-only." :
     !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to widen its passband." :
     wide ? "Restore the original receive passband." : "Receive from −5 to +5 kHz without changing the tuned frequency or mode.";
-  const pb = card.pbButton;
-  pb.disabled = !radioReady || !adjustable || demo;
-  pb.dataset.state = card.radio?.passbandOverride ? "on" : "off";
-  pb.title = demo ? "Passband tuning requires a live receiver." :
+  const more = card.moreButton;
+  more.disabled = !radioReady || !adjustable || demo;
+  more.dataset.state = card.radio?.passbandOverride ? "on" : "off";
+  more.title = demo ? "Passband tuning requires a live receiver." :
     card.radio?.locked ? "This group’s receive passband is read-only." :
       !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to adjust its passband." :
-        card.radio?.passbandOverride ? "Custom passband active. Open the live spectrum to adjust or restore it." :
-          "Show the live spectrum and set the receive passband edges.";
-  pb.setAttribute("aria-description", card.radio?.locked ? "Read-only" :
+        card.radio?.passbandOverride ? "Custom passband active. Open the floating panel to adjust or restore it." :
+          "Open the floating passband and AGC panel.";
+  more.setAttribute("aria-description", card.radio?.locked ? "Read-only" :
     card.radio?.passbandOverride ? "Custom passband active" : "Original passband");
   repairCount.textContent = `${dsp?.repaired || 0} impulses repaired`;
   updateSquelchStatus(card, mode);
   card.spectrum.sync();
   card.pbSpectrum.sync();
+  syncAgc(card);
 }
 
 function applyMix() {
@@ -315,6 +397,9 @@ function syncCard(card, data) {
     card.dsp = null;
     clearNotchBand(card);
     card.pbSpectrum.resetDraft();
+    card.agc.form.reset();
+    card.agc.edited = false;
+    card.agc.feedback.hidden = true;
     card.level = 0;
     for (const node of card.nodes) node.stop();
     card.nodes.clear();
@@ -322,13 +407,15 @@ function syncCard(card, data) {
   processingUI(card);
 }
 
-async function command(card, action, edges) {
+async function command(card, action, settings) {
   if ((group && !card.radio?.editable) || card.busy || !radioReady) return;
   const source = group?.id;
   const view = card.radio.source;
   const changingPassband = action === "passband";
-  if (changingPassband && (!canAdjustPassband(card.radio) || !spectrumTarget(card, edges !== undefined).url)) return;
-  const error = card.el.querySelector(edges !== undefined ? ".pb-feedback" :
+  const changingAgc = action === "agc";
+  if (changingPassband && (!canAdjustPassband(card.radio) || !spectrumTarget(card, settings !== undefined).url)) return;
+  if (changingAgc && !canAdjustAgc(card)) return;
+  const error = changingAgc ? card.agc.feedback : card.el.querySelector(settings !== undefined ? ".pb-feedback" :
     changingPassband ? ".passband-feedback" : ".channel-error");
   error.hidden = true;
   card.busy = true;
@@ -337,16 +424,17 @@ async function command(card, action, edges) {
     const request = {action, frequency: card.el.querySelector(".frequency").value,
       mode: card.el.querySelector(".mode").value};
     if (changingPassband) {
-      if (edges === undefined) request.wide = !bothSidebands(card.radio);
-      else request.edges = edges;
+      if (settings === undefined) request.wide = !bothSidebands(card.radio);
+      else request.edges = settings;
     }
+    if (changingAgc) request.agc = settings;
     if (source) request.source = source;
     const response = await fetch(`/api/channels/${card.id}`, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    if (card.radio.source === view && !changingPassband) {
+    if (card.radio.source === view && !changingPassband && !changingAgc) {
       card.dirty = false;
       card.refreshInputs = true;
     }
@@ -355,6 +443,13 @@ async function command(card, action, edges) {
     if (changingPassband && card.radio.source === view) {
       clearNotchBand(card);
       card.pbSpectrum.resetDraft();
+    }
+    if (changingAgc && card.radio.source === view) {
+      card.agc.edited = false;
+      if (settings.profile !== "manual") {
+        card.agc.form.hidden = true;
+        card.agc.manual.setAttribute("aria-expanded", "false");
+      }
     }
   } catch (problem) {
     if (card.radio.source === view) {
@@ -371,12 +466,13 @@ function createCard(id) {
   const el = template.content.firstElementChild.cloneNode(true);
   const number = String(id).padStart(2, "0");
   el.querySelector(".channel-number").textContent = number;
+  el.querySelector(".more-title").textContent = `Channel ${number} settings`;
   const mix = {...defaults, ...channelSettings[id - 1], solo: false, monitor: false};
   const nameInput = el.querySelector(".channel-name");
   const card = {id, mix, el, nameInput, nameTitle: nameInput.title, nameError: el.querySelector(".channel-name-error"),
     nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i"),
     sqButton: el.querySelector("[data-settings=sq]"), nbButton: el.querySelector("[data-settings=nb]"),
-    notchButton: el.querySelector("[data-settings=notch]"), pbButton: el.querySelector("[data-settings=passband]"),
+    notchButton: el.querySelector("[data-settings=notch]"), moreButton: el.querySelector("[data-settings=more]"),
     sqEnabled: el.querySelector("[data-pref=sq]"), nbEnabled: el.querySelector("[data-pref=nb]"),
     notchEnabled: el.querySelector("[data-pref=notch]"),
     nbPanel: el.querySelector("[data-processor=nb]"), repairCount: el.querySelector(".repair-count")};
@@ -387,6 +483,7 @@ function createCard(id) {
     button.setAttribute("popovertarget", panel.id);
     panel.querySelector(".processor-close").setAttribute("popovertarget", panel.id);
   }
+  setupAgc(card);
   card.spectrum = new NotchSpectrum(el.querySelector(".notch-panel"), () => spectrumTarget(card),
     () => ({enabled: mix.notch, center: mix.notchFrequency, width: mix.notchWidth, rfHz: mix.notchRfHz}),
     rfHz => {

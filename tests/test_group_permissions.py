@@ -53,10 +53,11 @@ class GroupPermissionsTests(unittest.TestCase):
         receiver.monitor[0].update(hz=12345000, mode="lsb", active=True)
         request = self.start_console(receiver)
         for source in ("radio:HFDL", MONITOR_GROUP):
-            for action in ("tune", "reset", "passband", "release"):
+            for action in ("tune", "reset", "passband", "release", "agc"):
                 with self.subTest(source=source, action=action):
                     status, body = request("/api/channels/1", {
-                        "source": source, "action": action, "frequency": "8000", "mode": "usb", "wide": True,
+                        "source": source, "action": action, "frequency": "8000", "mode": "usb",
+                        "wide": True, "agc": {"profile": "slow"},
                     })
                     self.assertEqual((status, body), (403, {"error": "This channel group is read-only."}))
             status, _ = request("/api/channel-names", {"source": source, "channel": 1, "name": "Changed"})
@@ -83,8 +84,9 @@ class GroupPermissionsTests(unittest.TestCase):
         lan = self.start_console(receiver, receiver.monitor_lan[0].network)
         change = {"source": MONITOR_GROUP, "action": "tune", "frequency": "8000", "mode": "usb"}
 
-        for action in ("tune", "reset", "passband"):
-            status, body = shared("/api/channels/1", dict(change, action=action, edges=[50, 2500]))
+        for action in ("tune", "reset", "passband", "agc"):
+            status, body = shared("/api/channels/1", dict(change, action=action, edges=[50, 2500],
+                                                       agc={"profile": "slow"}))
             self.assertEqual((status, body), (403, {"error": "This channel group is read-only."}))
         self.assertEqual(shared("/api/channel-names", {"source": MONITOR_GROUP, "channel": 1, "name": "Edited"})[0],
                          403)

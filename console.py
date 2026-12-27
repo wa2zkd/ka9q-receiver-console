@@ -28,6 +28,10 @@ from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
          "cwu": 12000, "cwl": 12000, "nfm": 24000}
+AGC_MODES = set(MODES) - {"nfm"}
+AGC_SPEEDS = {"slow": (1.5, 6), "med": (1.1, 20), "fast": (0.2, 50)}
+AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0),
+              "hang": (0, 60), "recovery": (0, 120)}
 STARTERS = (8912, 11387, 13276, 17919, 21931)
 SLOTS = 16
 MONITOR_GROUP = "radio:MONITOR"
@@ -58,6 +62,40 @@ def frequency_hz(value):
     if not 100_000 <= result <= 30_000_000:
         raise ValueError("Choose a frequency from 100 to 30,000 kHz.")
     return result
+
+
+def agc_options(data, previous=None):
+    if not isinstance(data, dict) or not isinstance(data.get("profile"), str):
+        raise ValueError("Choose an AGC profile.")
+    profile = data["profile"]
+    settings = {key: value for key, value in (previous or {}).items() if key in AGC_LIMITS and key != "gain"}
+    if profile in AGC_SPEEDS:
+        hang, recovery = AGC_SPEEDS[profile]
+        settings.update(enabled=True, hang=hang, recovery=recovery)
+        fields = ("headroom", "threshold")
+    elif profile == "manual" and type(data.get("enabled")) is bool:
+        enabled = data["enabled"]
+        settings["enabled"] = enabled
+        fields = ("headroom", "threshold", "hang", "recovery") if enabled else tuple(AGC_LIMITS)
+        if not enabled and "gain" not in data:
+            raise ValueError("Enter a gain when AGC is off.")
+    else:
+        raise ValueError("Choose SLOW, MED, FAST, or manual AGC with On or Off.")
+    for field in fields:
+        if field in data:
+            value = data[field]
+            low, high = AGC_LIMITS[field]
+            if type(value) not in (int, float) or not low <= value <= high:
+                label = {"hang": "hang time", "recovery": "recovery rate"}.get(field, field)
+                raise ValueError(f"Enter an AGC {label} from {low} to {high}.")
+            settings[field] = value
+    return dict(settings, profile=profile)
+
+
+def load_agc(slot, saved):
+    if "agc" in saved:
+        with suppress(ValueError):
+            slot["agc"] = agc_options(saved["agc"])
 
 
 def rtp_pcm(packet):
@@ -139,11 +177,13 @@ class Receiver:
                     slot["hz"] = hz
                 if mode in MODES:
                     slot["mode"] = mode
+                load_agc(slot, row)
         if self.monitor_file.is_file() and not demo:
             for slot, saved in zip(self.monitor, json.loads(self.monitor_file.read_text())):
                 hz, mode = saved.get("hz"), saved.get("mode")
                 if type(hz) is int and 100_000 <= hz <= 30_000_000 and mode in MODES:
                     slot.update(hz=hz, mode=mode, active=True)
+                    load_agc(slot, saved)
         if not demo:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
@@ -178,7 +218,12 @@ class Receiver:
             return
         path = self.monitor_file if monitor else self.state_file
         rows = self.monitor if monitor else self.bank
-        presets = [{"hz": row["hz"], "mode": row["mode"]} for row in rows]
+        presets = []
+        for row in rows:
+            preset = {"hz": row["hz"], "mode": row["mode"]}
+            if "agc" in row:
+                preset["agc"] = row["agc"]
+            presets.append(preset)
         if not monitor:
             presets.extend(self.hidden_presets)
         write_state(path, presets)
@@ -241,6 +286,8 @@ class Receiver:
                 raise RuntimeError("Radiod did not confirm the requested passband.")
         if apply and mode == "nfm":
             self.open_native_fm_squelch(index)
+        if apply and mode in AGC_MODES and (settings := self.tuners[index].get("agc")):
+            self.spectrum.set_agc(hz, mode, self.ssrc_base + index, settings)
         match = re.search(r"^SNR (\S+) dB$", reply, re.M)
         snr = float(match[1]) if match else math.nan
         return -99.0 if snr == -math.inf else snr if math.isfinite(snr) else None
@@ -318,11 +365,46 @@ class Receiver:
                     row.pop("passbandOverride", None)
                 return dict(row)
 
+    def set_agc(self, index, hz, mode, options):
+        if self.demo:
+            raise ValueError("Live AGC is unavailable in demo mode.")
+        if mode not in AGC_MODES:
+            raise ValueError("AGC is available in AM, SAM, USB, LSB, CW-U, and CW-L.")
+        with self.slot_locks[index]:
+            with self.lock:
+                row = self.tuners[index]
+                if not row["active"] or (row["hz"], row["mode"]) != (hz, mode):
+                    raise ValueError("Tune or save this channel first.")
+                if not row["updated"] or time.time() - row["updated"] > 7:
+                    raise RuntimeError("Waiting for the radio to confirm tuning.")
+                previous = row.get("agc")
+            settings = agc_options(options, previous)
+            try:
+                self.spectrum.set_agc(hz, mode, self.ssrc_base + index, settings)
+                with self.lock:
+                    row["agc"] = settings
+                    try:
+                        self.save(monitor=index >= SLOTS)
+                    except OSError:
+                        if previous is None:
+                            row.pop("agc", None)
+                        else:
+                            row["agc"] = previous
+                        raise
+                    return dict(row)
+            except (OSError, RuntimeError):
+                # A timed-out command may have reached radiod. Reapply the last saved setup.
+                with self.lock:
+                    row.update(snr=None, updated=None)
+                    self.last_command[index] = 0.0
+                raise
+
     def reset_monitor(self, index):
         with self.slot_locks[index], self.lock:
             row = self.tuners[index]
             previous = dict(row)
             row.update(hz=None, mode="usb", active=False, snr=None, updated=None)
+            row.pop("agc", None)
             try:
                 self.save(monitor=True)
             except OSError:
@@ -584,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         raise ValueError("Choose lower and upper passband edges.")
                     row = receiver.set_passband(index, frequency_hz(command.get("frequency")), mode, edges)
+                elif action == "agc":
+                    row = receiver.set_agc(index, frequency_hz(command.get("frequency")), command.get("mode"),
+                                           command.get("agc"))
                 else:
                     raise ValueError("Select a supported receive mode.")
         except (TypeError, ValueError) as exc:
