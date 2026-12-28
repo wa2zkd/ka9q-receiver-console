@@ -28,6 +28,7 @@ from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
          "cwu": 12000, "cwl": 12000, "nfm": 24000}
+SAMPLE_RATES = (12000, 24000, 48000)
 AGC_MODES = set(MODES) - {"nfm"}
 AGC_SPEEDS = {"slow": (1.5, 6), "med": (1.1, 20), "fast": (0.2, 50)}
 AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0),
@@ -96,6 +97,12 @@ def load_agc(slot, saved):
     if "agc" in saved:
         with suppress(ValueError):
             slot["agc"] = agc_options(saved["agc"])
+
+
+def load_sample_rate(slot, saved):
+    rate = saved.get("sampleRate")
+    if type(rate) is int and rate in SAMPLE_RATES and rate >= MODES[slot["mode"]]:
+        slot["sampleRate"] = rate
 
 
 def rtp_pcm(packet):
@@ -178,12 +185,14 @@ class Receiver:
                 if mode in MODES:
                     slot["mode"] = mode
                 load_agc(slot, row)
+                load_sample_rate(slot, row)
         if self.monitor_file.is_file() and not demo:
             for slot, saved in zip(self.monitor, json.loads(self.monitor_file.read_text())):
                 hz, mode = saved.get("hz"), saved.get("mode")
                 if type(hz) is int and 100_000 <= hz <= 30_000_000 and mode in MODES:
                     slot.update(hz=hz, mode=mode, active=True)
                     load_agc(slot, saved)
+                    load_sample_rate(slot, saved)
         if not demo:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
@@ -210,6 +219,7 @@ class Receiver:
                 self.next_group_scan = time.monotonic() + 3
             groups = [dict(group, readOnly=self.group_is_read_only(group["id"], lan_monitor)) for group in self.groups]
             return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
+                    "sampleRates": SAMPLE_RATES, "modeRates": MODES,
                     "channels": [dict(row) for row in self.bank], "groups": groups,
                     "monitor": [dict(row) for row in self.monitor], "names": self.names, "lanMonitor": lan_monitor}
 
@@ -223,6 +233,8 @@ class Receiver:
             preset = {"hz": row["hz"], "mode": row["mode"]}
             if "agc" in row:
                 preset["agc"] = row["agc"]
+            if "sampleRate" in row:
+                preset["sampleRate"] = row["sampleRate"]
             presets.append(preset)
         if not monitor:
             presets.extend(self.hidden_presets)
@@ -258,16 +270,19 @@ class Receiver:
             self.names = names
         return {"name": name}
 
-    def command(self, index, hz, mode, apply, edges=None):
+    def command(self, index, hz, mode, apply, edges=None, sample_rate=None):
         self.last_command[index] = time.monotonic()
         if self.demo:
             return None
         options = [self.config["tune"], "--radio", self.config["radio"], "--locale", "C",
                    "--ssrc", str(self.ssrc_base + index)]
+        rate = sample_rate or max(MODES[mode], self.tuners[index].get("sampleRate", 0))
         if apply:
             options.extend(["--frequency", f"{hz // 1000}k{hz % 1000:03}", "--mode", mode,
                             "--destination", self.config["audio_group"], "--channels", "1",
-                            "--samprate", str(MODES[mode]), "--encoding", "s16le", "--lifetime", str(LIFETIME)])
+                            "--encoding", "s16le", "--lifetime", str(LIFETIME)])
+        if apply or sample_rate is not None:
+            options.extend(("--samprate", str(rate)))
         if edges is not None:
             options.extend((f"--low={edges[0]}", f"--high={edges[1]}"))
         try:
@@ -275,7 +290,7 @@ class Receiver:
         except (OSError, subprocess.SubprocessError):
             raise RuntimeError("No tuning confirmation from radiod. Check the radio connection.") from None
         reply = result.stdout.replace(",", "")
-        expected = [rf"^Frequency {hz}\.000 Hz$", rf"^Preset {mode}$", rf"^Sample rate {MODES[mode]} Hz$",
+        expected = [rf"^Frequency {hz}\.000 Hz$", rf"^Preset {mode}$", rf"^Sample rate {rate} Hz$",
                     "^Channels 1$", "^Encoding s16le$",
                     rf"^Destination socket: {re.escape(self.config['audio_group'])}:5004$"]
         if not all(re.search(pattern, reply, re.M) for pattern in expected):
@@ -316,6 +331,8 @@ class Receiver:
                 snr = self.command(index, hz, mode, apply=True)
                 with self.lock:
                     row.update(hz=hz, mode=mode, active=True, snr=snr, updated=time.time())
+                    if row.get("sampleRate", MODES[mode]) < MODES[mode]:
+                        row.pop("sampleRate")
                     self.save(monitor=index >= SLOTS)
                     row.pop("sidebandOriginal", None)
                     row.pop("passbandOverride", None)
@@ -399,12 +416,57 @@ class Receiver:
                     self.last_command[index] = 0.0
                 raise
 
+    def set_sample_rate(self, index, hz, mode, rate):
+        if self.demo:
+            raise ValueError("Live sample rate changes are unavailable in demo mode.")
+        with self.slot_locks[index]:
+            with self.lock:
+                row = self.tuners[index]
+                if (row["hz"], row["mode"]) != (hz, mode):
+                    raise ValueError("This channel’s tuning changed. Try selecting the sample rate again.")
+                active = row["active"]
+                if index >= SLOTS and not active:
+                    raise ValueError("Tune & save this MONITOR channel first.")
+                default = MODES[mode]
+                if rate is not None and (type(rate) is not int or rate not in SAMPLE_RATES or rate < default):
+                    choices = ", ".join(str(choice // 1000) for choice in SAMPLE_RATES if choice >= default)
+                    raise ValueError(f"Choose Mode default or a sample rate in kHz from {choices}.")
+                if active and (not row["updated"] or time.time() - row["updated"] > 7):
+                    raise RuntimeError("Waiting for the radio to confirm tuning.")
+                if rate == row.get("sampleRate"):
+                    return dict(row)
+                previous = dict(row)
+                effective_rate = rate or default
+                changing = active and effective_rate != row.get("sampleRate", default)
+                if changing:
+                    # Pause delivery while the demodulator switches PCM rates.
+                    row.update(snr=None, updated=None)
+            try:
+                if changing:
+                    snr = self.command(index, hz, mode, apply=False, sample_rate=effective_rate)
+                with self.lock:
+                    if rate is None:
+                        row.pop("sampleRate", None)
+                    else:
+                        row["sampleRate"] = rate
+                    if changing:
+                        row.update(snr=snr, updated=time.time())
+                    self.save(monitor=index >= SLOTS)
+                    return dict(row)
+            except (OSError, RuntimeError):
+                with self.lock:
+                    row.pop("sampleRate", None)
+                    row.update(previous, snr=None, updated=None)
+                    self.last_command[index] = 0.0
+                raise
+
     def reset_monitor(self, index):
         with self.slot_locks[index], self.lock:
             row = self.tuners[index]
             previous = dict(row)
             row.update(hz=None, mode="usb", active=False, snr=None, updated=None)
             row.pop("agc", None)
+            row.pop("sampleRate", None)
             try:
                 self.save(monitor=True)
             except OSError:
@@ -424,7 +486,7 @@ class Receiver:
     def monitor_tuning(self, index):
         with self.lock:
             row = self.monitor[index]
-            return row["hz"], row["mode"]
+            return row["hz"], row["mode"], row.get("sampleRate", MODES[row["mode"]])
 
     def spectrum_target(self, channel, source):
         """Resolve an existing audio slot. The browser cannot supply a radio command."""
@@ -522,10 +584,10 @@ class Receiver:
                 clients = tuple(self.monitor_clients if monitor else self.clients)
                 if not row["active"] or not row["updated"] or not clients:
                     continue
-                rate = MODES[row["mode"]]
-                tuning = (row["hz"], row["mode"])
+                rate = row.get("sampleRate", MODES[row["mode"]])
+                tuning = (row["hz"], row["mode"], rate)
             channel = index % SLOTS + 1
-            block = (channel, tuning, rate, pcm) if monitor else HEADER.pack(channel, rate, len(pcm)) + pcm
+            block = (channel, tuning, pcm) if monitor else HEADER.pack(channel, rate, len(pcm)) + pcm
             for client in clients:
                 try:
                     client.put_nowait(block)
@@ -669,6 +731,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "agc":
                     row = receiver.set_agc(index, frequency_hz(command.get("frequency")), command.get("mode"),
                                            command.get("agc"))
+                elif action == "sample-rate" and {"sampleRate", "frequency"} <= command.keys():
+                    frequency = command["frequency"]
+                    hz = None if frequency is None else frequency_hz(frequency)
+                    row = receiver.set_sample_rate(index, hz, command.get("mode"), command["sampleRate"])
                 else:
                     raise ValueError("Select a supported receive mode.")
         except (TypeError, ValueError) as exc:
@@ -803,12 +869,12 @@ class Handler(BaseHTTPRequestHandler):
         wrote = False
         for _ in range(count * 2):
             try:
-                channel, tuning, rate, pcm = client.get(timeout=timeout)
+                channel, tuning, pcm = client.get(timeout=timeout)
             except queue.Empty:
                 break
             timeout = 0
             if channel <= count and tuning == receiver.monitor_tuning(channel - 1):
-                self.wfile.write(header.pack(channel, rate, len(pcm)) + pcm)
+                self.wfile.write(header.pack(channel, tuning[2], len(pcm)) + pcm)
                 wrote = True
         return wrote
 

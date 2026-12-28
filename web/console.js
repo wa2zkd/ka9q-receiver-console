@@ -120,7 +120,32 @@ function bothSidebands(radio) {
 }
 
 function canAdjustAgc(card) {
-  return AGC_MODES.has(card.radio?.mode) && canAdjustPassband(card.radio) && Boolean(spectrumTarget(card, true).url);
+  return AGC_MODES.has(card.radio?.mode) && canAdjustTunedChannel(card);
+}
+
+function canAdjustTunedChannel(card) {
+  return canAdjustPassband(card.radio) && Boolean(spectrumTarget(card, true).url);
+}
+
+function canAdjustSampleRate(card) {
+  return radioReady && !demo && !card.busy && canAdjustPassband(card.radio);
+}
+
+function syncSampleRate(card) {
+  const select = card.sampleRate;
+  const {radio} = card;
+  const defaultRate = bank?.modeRates?.[radio?.mode];
+  const defaultLabel = defaultRate ? `Mode default (${defaultRate / 1000} kHz)` : "Mode default";
+  if (select.options[0].text !== defaultLabel) select.options[0].text = defaultLabel;
+  for (const option of select.options) {
+    const disabled = option.value !== "" && Number(option.value) < defaultRate;
+    if (option.disabled !== disabled) option.disabled = disabled;
+  }
+  const disabled = !canAdjustSampleRate(card);
+  if (select.disabled !== disabled) select.disabled = disabled;
+  // Avoid interrupting the browser’s open picker on each status refresh.
+  const value = String(radio?.sampleRate ?? "");
+  if (!card.busy && select.value !== value) select.value = value;
 }
 
 function syncAgc(card) {
@@ -284,7 +309,7 @@ function processingUI(card) {
     card.radio?.locked ? "This group’s receive passband is read-only." :
       !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to adjust its passband." :
         card.radio?.passbandOverride ? "Custom passband active. Open the floating panel to adjust or restore it." :
-          "Open the floating passband and AGC panel.";
+          "Open passband, AGC, and sample rate settings.";
   more.setAttribute("aria-description", card.radio?.locked ? "Read-only" :
     card.radio?.passbandOverride ? "Custom passband active" : "Original passband");
   repairCount.textContent = `${dsp?.repaired || 0} impulses repaired`;
@@ -292,6 +317,7 @@ function processingUI(card) {
   card.spectrum.sync();
   card.pbSpectrum.sync();
   syncAgc(card);
+  syncSampleRate(card);
 }
 
 function applyMix() {
@@ -400,6 +426,7 @@ function syncCard(card, data) {
     card.agc.form.reset();
     card.agc.edited = false;
     card.agc.feedback.hidden = true;
+    card.sampleRateFeedback.hidden = true;
     card.level = 0;
     for (const node of card.nodes) node.stop();
     card.nodes.clear();
@@ -413,9 +440,12 @@ async function command(card, action, settings) {
   const view = card.radio.source;
   const changingPassband = action === "passband";
   const changingAgc = action === "agc";
+  const changingRate = action === "sample-rate";
   if (changingPassband && (!canAdjustPassband(card.radio) || !spectrumTarget(card, settings !== undefined).url)) return;
   if (changingAgc && !canAdjustAgc(card)) return;
-  const error = changingAgc ? card.agc.feedback : card.el.querySelector(settings !== undefined ? ".pb-feedback" :
+  if (changingRate && !canAdjustSampleRate(card)) return;
+  const error = changingRate ? card.sampleRateFeedback : changingAgc ? card.agc.feedback :
+    card.el.querySelector(settings !== undefined ? ".pb-feedback" :
     changingPassband ? ".passband-feedback" : ".channel-error");
   error.hidden = true;
   card.busy = true;
@@ -428,13 +458,19 @@ async function command(card, action, settings) {
       else request.edges = settings;
     }
     if (changingAgc) request.agc = settings;
+    if (changingRate) {
+      const {hz, mode} = card.radio;
+      request.frequency = hz === null ? null : String(hz / 1000);
+      request.mode = mode;
+      request.sampleRate = settings;
+    }
     if (source) request.source = source;
     const response = await fetch(`/api/channels/${card.id}`, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    if (card.radio.source === view && !changingPassband && !changingAgc) {
+    if (card.radio.source === view && !changingPassband && !changingAgc && !changingRate) {
       card.dirty = false;
       card.refreshInputs = true;
     }
@@ -484,6 +520,13 @@ function createCard(id) {
     panel.querySelector(".processor-close").setAttribute("popovertarget", panel.id);
   }
   setupAgc(card);
+  card.sampleRate = el.querySelector(".sample-rate");
+  card.sampleRateFeedback = el.querySelector(".sample-rate-feedback");
+  for (const rate of bank.sampleRates) card.sampleRate.add(new Option(`${rate / 1000} kHz`, rate));
+  card.sampleRate.addEventListener("change", () => {
+    const value = card.sampleRate.value;
+    void command(card, "sample-rate", value === "" ? null : Number(value));
+  });
   card.spectrum = new NotchSpectrum(el.querySelector(".notch-panel"), () => spectrumTarget(card),
     () => ({enabled: mix.notch, center: mix.notchFrequency, width: mix.notchWidth, rfHz: mix.notchRfHz}),
     rfHz => {
@@ -569,6 +612,8 @@ function resizeBank(count) {
 function schedule(card, rate, bytes) {
   if (!card.radio?.active) return;
   if (card.rate !== rate || !card.dsp) {
+    for (const node of card.nodes) node.stop();
+    card.nodes.clear();
     card.rate = rate;
     card.dsp = new ChannelDSP(rate);
     card.buffer = new Float32Array(rate / 10);

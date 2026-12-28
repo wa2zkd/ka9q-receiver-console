@@ -113,6 +113,8 @@ h2 { font-size:1.1rem; font-weight:670; }
   position-area:none; position-try-fallbacks:none;
 }
 .passband-panel .processor-close { display:block; }
+.processor-settings .sample-rate-control { display:flex; align-items:center; gap:.35rem; }
+.processor-settings .sample-rate { width:auto; }
 .more-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; }
 .more-settings > section { display:grid; align-content:start; gap:.3rem; min-width:0; }
 .more-settings > section + section { border-inline-start:1px solid var(--line); padding-inline-start:.75rem; }
@@ -135,7 +137,7 @@ h2 { font-size:1.1rem; font-weight:670; }
 .pb-controls button,.agc-apply { min-height:2.3rem; padding:.25rem .6rem; font-size:.8rem; }
 .pb-apply,.agc-apply { color:var(--accent); }
 .agc-apply { grid-column:1/-1; justify-self:start; }
-.pb-feedback,.agc-feedback { color:var(--amber); font-size:.8rem; }
+.pb-feedback,.agc-feedback,.sample-rate-feedback { color:var(--amber); font-size:.8rem; }
 @media (671px <= width < 900px) {
   .notch-panel { inset:0; margin:auto; position-area:none; }
 }

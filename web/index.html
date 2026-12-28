@@ -51,7 +51,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.07</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.08</code></span>
     </footer>
   </main>
 
@@ -107,7 +107,7 @@
             <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
             <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
             <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
-            <button type="button" class="processor-button" data-settings="more" aria-label="More channel settings" title="Open the floating passband and AGC panel." disabled>More</button>
+            <button type="button" class="processor-button" data-settings="more" aria-label="More channel settings" title="Open passband, AGC, and sample rate settings." disabled>More</button>
           </div>
         </div>
       </div>
@@ -169,8 +169,13 @@
       <div class="processor-settings passband-panel" data-processor="more" popover="auto" role="dialog" aria-label="More channel settings">
         <div class="processor-heading">
           <h4 class="more-title">Channel settings</h4>
+          <label class="sample-rate-control" title="Set this channel’s audio sample rate. On a standby tuner, the saved rate is used the next time you tune.">
+            Sample rate
+            <select class="sample-rate" disabled><option value="">Mode default</option></select>
+          </label>
           <button type="button" class="processor-close" popovertargetaction="hide" title="Close the floating channel settings panel.">Close</button>
         </div>
+        <p class="sample-rate-feedback" role="alert" hidden></p>
         <div class="more-settings">
           <section aria-label="Passband tuning">
             <h5>Passband (PB)</h5>

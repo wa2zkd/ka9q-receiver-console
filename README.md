@@ -28,6 +28,8 @@ In **AGC**, the **SLOW**, **MED**, and **FAST** buttons show their hang time and
 
 AGC settings are shared and saved per slot. Manual tuners reapply them on **Tune**, including after a console restart. Saved MONITOR channels restore them automatically after a restart. **Default** clears a MONITOR slot’s saved tuning and AGC settings.
 
+Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24, or 48 kHz. NFM supports 24 or 48 kHz. **Mode default** follows the receive mode, using 24 kHz for NFM and 12 kHz for the other modes. The selection is saved per manual or editable MONITOR slot. Changes apply immediately on a live channel and on the next **Tune** for a standby tuner. Switching to NFM clears a 12 kHz selection. **Default** clears the saved MONITOR sample rate along with the tuning.
+
 In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
 ## Add a group
@@ -54,7 +56,7 @@ Addresses belong to groups set up on this receiver. Set `interface` to the appro
 
 Set `"read_only_groups": ["radio:HFDL"]` in `~/.local/share/ka9q-receiver-console/config.json` and restart the console service. Use `radio:` followed by the exact radiod section name, or `extra:` followed by the exact name of a group defined in the console config. Add `"radio:MONITOR"` to lock its current settings, including saved overrides. The list is optional.
 
-Linked groups such as HFDL already use the frequencies and modes configured in radiod. The read-only setting also protects shared channel names and blocks changes to tuning, defaults, and the receive passband wherever the console provides those controls. Every listener can still play audio, use the spectrum and audio processors, and adjust their own mix. The lock applies to requests made through the console.
+Linked groups such as HFDL already use the frequencies and modes configured in radiod. The read-only setting also protects shared channel names and blocks changes to tuning, defaults, receive passband, and sample rate wherever the console provides those controls. Every listener can still play audio, use the spectrum and audio processors, and adjust their own mix. The lock applies to requests made through the console.
 
 Use [LAN-only MONITOR tuning](INSTALL.md#let-lan-users-edit-monitor) to give the LAN a separate tuning address and keep MONITOR read-only at the address you share.
 
