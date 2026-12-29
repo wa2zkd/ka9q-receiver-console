@@ -17,6 +17,11 @@ let storage = {};
 let preferredSource = MONITOR_GROUP;
 let radioReady = false, demo = false, player = null, heardAudio = false;
 let bank = null, group = null, groupOptions = "", sourceKey = "";
+let csvBusy = false;
+const csvInput = find("channel-csv");
+const csvImport = find("import-channels");
+const csvExport = find("export-channels");
+const csvStatus = find("channel-csv-status");
 try {
   preferredSource = localStorage.getItem(SOURCE_SETTING) ?? MONITOR_GROUP;
   storage = JSON.parse(localStorage.getItem("ka9q-channel-bank") || "{}") || {};
@@ -848,6 +853,69 @@ function renderBank() {
   applyMix();
 }
 
+function syncCsvControls() {
+  const supported = !group || group.id === MONITOR_GROUP;
+  csvExport.disabled = csvBusy || !radioReady || !supported;
+  csvImport.disabled = csvExport.disabled || Boolean(group?.readOnly);
+  csvExport.title = supported ? "Download saved frequencies, modes, AGC, and passband edges as CSV." :
+    "Choose Manual tuners or MONITOR to export saved channels.";
+  csvImport.title = !supported ? "Choose Manual tuners or an editable MONITOR source to import channels." :
+    group?.readOnly ? "MONITOR is listen-only at this address." :
+      "Update the channel slots listed in a CSV file and keep the other slots.";
+}
+
+async function transferChannelsCsv(file) {
+  if (file ? csvImport.disabled : csvExport.disabled) return;
+  const source = group?.id || "";
+  const query = source ? `?source=${encodeURIComponent(source)}` : "";
+  csvBusy = true;
+  csvStatus.hidden = true;
+  syncCsvControls();
+  try {
+    const response = await fetch(`/api/channels.csv${query}`, file ?
+      {method: "POST", headers: {"Content-Type": "text/csv; charset=utf-8"}, body: file} : {});
+    if (!response.ok) {
+      const {error} = await response.json();
+      throw new Error(error);
+    }
+    if (file) {
+      const result = await response.json();
+      bank[source ? "monitor" : "channels"] = result.rows;
+      if ((group?.id || "") === source) {
+        for (const id of result.imported) {
+          const card = cards[id - 1];
+          finishRecording(card);
+          card.dirty = false;
+          card.refreshInputs = true;
+          card.pbSpectrum.resetDraft();
+          card.agc.edited = false;
+        }
+        renderBank();
+      }
+      csvStatus.textContent = `Imported ${result.imported.length} ${result.imported.length === 1 ? "channel" : "channels"}.`;
+    } else {
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(await response.blob());
+      link.href = url;
+      link.download = source ? "receiver-console-monitor.csv" : "receiver-console-manual.csv";
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      csvStatus.textContent = "CSV download started.";
+    }
+    csvStatus.removeAttribute("data-error");
+  } catch (problem) {
+    csvStatus.textContent = problem.message || "The channel CSV could not be transferred.";
+    csvStatus.setAttribute("data-error", "");
+  } finally {
+    csvBusy = false;
+    csvStatus.hidden = false;
+    syncCsvControls();
+  }
+}
+
 function updateSources() {
   const source = find("group-source");
   const options = JSON.stringify(bank.groups.map(({id, name, readOnly}) => [id, name, readOnly]));
@@ -869,6 +937,7 @@ function updateSources() {
     }
   }
   sourceKey = nextKey;
+  syncCsvControls();
   const description = find("group-description");
   description.textContent = group?.readOnly ? `Read-only · ${group.multicast}` :
     group?.id === MONITOR_GROUP && Array.isArray(bank.monitor) ?
@@ -898,6 +967,7 @@ async function refresh() {
     for (const card of cards) void refreshNotchBand(card);
   } catch {
     radioReady = false;
+    syncCsvControls();
     document.body.classList.remove("connected");
     find("connection").textContent = "Console disconnected";
     find("receiver-status").title = "Waiting to reconnect to the receiver console.";
@@ -913,6 +983,13 @@ find("group-source").addEventListener("change", event => {
   try { localStorage.setItem(SOURCE_SETTING, preferredSource); } catch {}
   updateSources();
   renderBank();
+});
+csvExport.addEventListener("click", () => void transferChannelsCsv());
+csvImport.addEventListener("click", () => csvInput.click());
+csvInput.addEventListener("change", () => {
+  const file = csvInput.files[0];
+  csvInput.value = "";
+  if (file) void transferChannelsCsv(file);
 });
 if (typeof storage.master === "number") find("master-volume").value = storage.master;
 find("master-volume").addEventListener("input", () => { applyMix(); saveMix(); });

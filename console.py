@@ -3,7 +3,9 @@
 
 import argparse
 import array
+import csv
 import ipaddress
+import io
 import json
 import math
 import os
@@ -40,6 +42,11 @@ LIFETIME = 1200
 HEADER = struct.Struct("!BHH")
 GROUP_HEADER = struct.Struct("!IHH")
 WIDE_SIDEBANDS = (-5000, 5000)
+CSV_AGC_FIELDS = {"agc_gain_db": "gain", "agc_headroom_dbfs": "headroom", "agc_threshold_db": "threshold",
+                  "agc_hang_seconds": "hang", "agc_recovery_db_per_second": "recovery"}
+CSV_COLUMNS = ("channel", "frequency_khz", "mode", "agc_profile", "agc_enabled", *CSV_AGC_FIELDS,
+               "passband_low_hz", "passband_high_hz")
+MAX_CHANNEL_CSV_BYTES = 64 * 1024
 
 
 def write_state(path, data):
@@ -103,6 +110,90 @@ def load_sample_rate(slot, saved):
     rate = saved.get("sampleRate")
     if type(rate) is int and rate in SAMPLE_RATES and rate >= MODES[slot["mode"]]:
         slot["sampleRate"] = rate
+
+
+def passband_edges(mode, edges):
+    limit = BIN_TOTAL * spectrum_bin_hz(mode) // 2
+    if (not isinstance(edges, (list, tuple)) or len(edges) != 2
+            or any(type(edge) is not int for edge in edges)
+            or not -limit <= edges[0] < edges[1] <= limit):
+        raise ValueError(f"Choose two ordered passband edges from −{limit} to +{limit} Hz.")
+    return tuple(edges)
+
+
+def load_passband(slot, saved):
+    if "passbandOverride" in saved:
+        with suppress(ValueError):
+            slot["passbandOverride"] = passband_edges(slot["mode"], saved["passbandOverride"])
+
+
+def encode_channels_csv(rows):
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=CSV_COLUMNS)
+    writer.writeheader()
+    for row in rows:
+        hz, mode = row["hz"], row["mode"]
+        if hz is None:
+            continue
+        fields = {"channel": row["id"], "frequency_khz": f"{Decimal(hz) / 1000:f}", "mode": mode}
+        if mode in AGC_MODES and (agc := row.get("agc")):
+            fields.update(agc_profile=agc["profile"], agc_enabled="true" if agc["enabled"] else "false")
+            fields.update({column: agc[key] for column, key in CSV_AGC_FIELDS.items() if key in agc})
+        if "passbandOverride" in row:
+            fields["passband_low_hz"], fields["passband_high_hz"] = row["passbandOverride"]
+        writer.writerow(fields)
+    return output.getvalue()
+
+
+def read_channels_csv(text):
+    reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+    channels = {}
+    try:
+        headers = reader.fieldnames or []
+        if len(headers) != len(set(headers)) or not {"channel", "frequency_khz", "mode"} <= set(headers):
+            raise ValueError("CSV needs unique channel, frequency_khz, and mode columns.")
+        if set(headers) - set(CSV_COLUMNS):
+            raise ValueError("Use the column names from Export CSV.")
+        for row in reader:
+            try:
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError("The number of values must match the CSV header.")
+                fields = {column: row.get(column, "").strip() for column in CSV_COLUMNS}
+                if not any(fields.values()):
+                    continue
+                channel = int(fields["channel"])
+                if not 1 <= channel <= SLOTS or channel in channels:
+                    raise ValueError(f"Use unique channel numbers from 1 through {SLOTS}.")
+                mode = fields["mode"].lower().replace("-", "")
+                if mode not in MODES:
+                    raise ValueError("Select a supported receive mode.")
+                settings = {"hz": frequency_hz(fields["frequency_khz"]), "mode": mode}
+                profile, enabled = fields["agc_profile"].lower(), fields["agc_enabled"].lower()
+                values = {key: float(fields[column]) for column, key in CSV_AGC_FIELDS.items() if fields[column]}
+                if profile or enabled or values:
+                    if mode not in AGC_MODES:
+                        raise ValueError("AGC settings are unavailable in NFM.")
+                    if enabled and enabled not in ("true", "false", "on", "off", "1", "0"):
+                        raise ValueError("AGC enabled must be true or false.")
+                    active = enabled in ("true", "on", "1")
+                    agc = agc_options(dict(values, profile=profile, **({"enabled": active} if enabled else {})))
+                    if (enabled and agc["enabled"] != active
+                            or any(agc.get(key) != value for key, value in values.items())):
+                        raise ValueError("The AGC values do not match the selected profile.")
+                    settings["agc"] = agc
+                low, high = fields["passband_low_hz"], fields["passband_high_hz"]
+                if low or high:
+                    if not low or not high:
+                        raise ValueError("Enter both passband edges or leave both blank.")
+                    settings["passbandOverride"] = passband_edges(mode, (int(low), int(high)))
+                channels[channel] = settings
+            except ValueError as exc:
+                raise ValueError(f"CSV line {reader.line_num}: {exc}") from None
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV near line {reader.line_num}: {exc}") from None
+    if not channels:
+        raise ValueError("The CSV has no channels to import.")
+    return channels
 
 
 def rtp_pcm(packet):
@@ -186,6 +277,7 @@ class Receiver:
                     slot["mode"] = mode
                 load_agc(slot, row)
                 load_sample_rate(slot, row)
+                load_passband(slot, row)
         if self.monitor_file.is_file() and not demo:
             for slot, saved in zip(self.monitor, json.loads(self.monitor_file.read_text())):
                 hz, mode = saved.get("hz"), saved.get("mode")
@@ -193,6 +285,7 @@ class Receiver:
                     slot.update(hz=hz, mode=mode, active=True)
                     load_agc(slot, saved)
                     load_sample_rate(slot, saved)
+                    load_passband(slot, saved)
         if not demo:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
@@ -235,10 +328,55 @@ class Receiver:
                 preset["agc"] = row["agc"]
             if "sampleRate" in row:
                 preset["sampleRate"] = row["sampleRate"]
+            if "passbandOverride" in row:
+                preset["passbandOverride"] = row["passbandOverride"]
             presets.append(preset)
         if not monitor:
             presets.extend(self.hidden_presets)
         write_state(path, presets)
+
+    def export_channels_csv(self, source):
+        with self.lock:
+            if not source:
+                rows = self.bank
+            elif source == MONITOR_GROUP:
+                rows = self.monitor[:self.monitor_channel_count()]
+            else:
+                raise ValueError("Choose Manual tuners or MONITOR to export channels.")
+            return encode_channels_csv(rows)
+
+    def import_channels_csv(self, source, text, lan_monitor=False):
+        if self.group_is_read_only(source, lan_monitor) or source not in ("", MONITOR_GROUP):
+            raise PermissionError("This channel group is read-only.")
+        channels = read_channels_csv(text)
+        monitor = source == MONITOR_GROUP
+        start = SLOTS if monitor else 0
+        indices = [start + number - 1 for number in sorted(channels)]
+        with ExitStack() as stack:
+            for index in indices:
+                stack.enter_context(self.slot_locks[index])
+            with self.lock:
+                if monitor and max(channels) > self.monitor_channel_count():
+                    raise ValueError("The CSV contains a slot that is unavailable in MONITOR.")
+                previous = [dict(self.tuners[index]) for index in indices]
+                for index in indices:
+                    row = self.tuners[index]
+                    row.pop("agc", None)
+                    row.pop("sidebandOriginal", None)
+                    row.pop("passbandOverride", None)
+                    row.update(channels[index - start + 1], active=monitor or row["active"], snr=None, updated=None)
+                    if row.get("sampleRate", MODES[row["mode"]]) < MODES[row["mode"]]:
+                        row.pop("sampleRate")
+                try:
+                    self.save(monitor=monitor)
+                except OSError:
+                    for index, snapshot in zip(indices, previous):
+                        self.tuners[index].clear()
+                        self.tuners[index].update(snapshot)
+                    raise
+                for index in indices:
+                    self.last_command[index] = 0.0
+                return {"imported": sorted(channels), "rows": [dict(row) for row in (self.monitor if monitor else self.bank)]}
 
     def rename_channel(self, source, channel, name):
         if not isinstance(source, str) or type(channel) is not int or not isinstance(name, str):
@@ -327,21 +465,42 @@ class Receiver:
                 row = self.tuners[index]
                 previous = dict(row)
                 row.update(active=False, snr=None, updated=None)
+                edges = row.get("passbandOverride") if row["mode"] == mode else None
+                original = row.get("sidebandOriginal") if edges is not None else None
             try:
-                snr = self.command(index, hz, mode, apply=True)
+                snr, original = self.apply_tuning(index, hz, mode, edges, original)
                 with self.lock:
                     row.update(hz=hz, mode=mode, active=True, snr=snr, updated=time.time())
                     if row.get("sampleRate", MODES[mode]) < MODES[mode]:
                         row.pop("sampleRate")
+                    if edges is None:
+                        row.pop("sidebandOriginal", None)
+                        row.pop("passbandOverride", None)
+                    elif original is not None:
+                        row["sidebandOriginal"] = original
                     self.save(monitor=index >= SLOTS)
-                    row.pop("sidebandOriginal", None)
-                    row.pop("passbandOverride", None)
                     return dict(row)
             except (OSError, RuntimeError):
                 with self.lock:
+                    row.clear()
                     row.update(previous, snr=None, updated=None)
                     self.last_command[index] = 0.0
                 raise
+
+    def confirmed_passband(self, index, hz, mode):
+        frame = self.spectrum.snapshot(hz, mode, self.ssrc_base + index, include_spectrum=False)
+        band = frame["passband"]
+        if not band:
+            raise RuntimeError("The receiver has not confirmed this channel’s passband.")
+        return band["lowHz"], band["highHz"]
+
+    def apply_tuning(self, index, hz, mode, edges, original):
+        if edges is None or original is not None or self.demo:
+            return self.command(index, hz, mode, apply=True, edges=edges), original
+        # Apply the mode first so Restore original can recover its real radiod edges.
+        self.command(index, hz, mode, apply=True)
+        original = self.confirmed_passband(index, hz, mode)
+        return self.command(index, hz, mode, apply=False, edges=edges), original
 
     def set_passband(self, index, hz, mode, edges):
         if self.demo:
@@ -349,12 +508,7 @@ class Receiver:
         if mode not in MODES:
             raise ValueError("Select a supported receive mode.")
         if edges is not None:
-            limit = BIN_TOTAL * spectrum_bin_hz(mode) // 2
-            if (not isinstance(edges, (list, tuple)) or len(edges) != 2
-                    or any(type(edge) is not int for edge in edges)
-                    or not -limit <= edges[0] < edges[1] <= limit):
-                raise ValueError(f"Choose two ordered passband edges from −{limit} to +{limit} Hz.")
-            edges = tuple(edges)
+            edges = passband_edges(mode, edges)
         with self.slot_locks[index]:
             with self.lock:
                 row = self.tuners[index]
@@ -365,12 +519,9 @@ class Receiver:
                 original = row.get("sidebandOriginal")
                 if edges == row.get("passbandOverride"):
                     return dict(row)
+                previous = dict(row)
             if original is None:
-                frame = self.spectrum.snapshot(hz, mode, self.ssrc_base + index, include_spectrum=False)
-                band = frame["passband"]
-                if not band:
-                    raise RuntimeError("The receiver has not confirmed this channel’s passband.")
-                original = (band["lowHz"], band["highHz"])
+                original = self.confirmed_passband(index, hz, mode)
             applied = original if edges is None else edges
             snr = self.command(index, hz, mode, apply=False, edges=applied)
             with self.lock:
@@ -380,6 +531,13 @@ class Receiver:
                 else:
                     row.pop("sidebandOriginal", None)
                     row.pop("passbandOverride", None)
+                try:
+                    self.save(monitor=index >= SLOTS)
+                except OSError:
+                    row.clear()
+                    row.update(previous, snr=None, updated=None)
+                    self.last_command[index] = 0.0
+                    raise
                 return dict(row)
 
     def set_agc(self, index, hz, mode, options):
@@ -467,19 +625,22 @@ class Receiver:
             row.update(hz=None, mode="usb", active=False, snr=None, updated=None)
             row.pop("agc", None)
             row.pop("sampleRate", None)
+            row.pop("sidebandOriginal", None)
+            row.pop("passbandOverride", None)
             try:
                 self.save(monitor=True)
             except OSError:
                 row.update(previous)
                 raise
-            row.pop("sidebandOriginal", None)
-            row.pop("passbandOverride", None)
             return dict(row)
+
+    def monitor_channel_count(self):
+        group = next((item for item in self.groups if item["id"] == MONITOR_GROUP), None)
+        return min(SLOTS, len(group["streams"])) if group else 0
 
     def monitor_slot(self, index):
         with self.lock:
-            group = next((item for item in self.groups if item["id"] == MONITOR_GROUP), None)
-            if group is None or index >= len(group["streams"]):
+            if index >= self.monitor_channel_count():
                 raise ValueError("This MONITOR channel is unavailable.")
             return index + SLOTS
 
@@ -523,7 +684,6 @@ class Receiver:
         with self.slot_locks[index], self.lock:
             self.bank[index].update(active=False, snr=None, updated=None)
             self.bank[index].pop("sidebandOriginal", None)
-            self.bank[index].pop("passbandOverride", None)
             return dict(self.bank[index])
 
     def renew(self):
@@ -537,17 +697,21 @@ class Receiver:
                     continue
                 try:
                     if row["active"]:
-                        edges = row.get("passbandOverride")
-                        if row["updated"] is None:
-                            snr = self.command(index, row["hz"], row["mode"], apply=True, edges=edges)
-                        else:
+                        hz, mode = row["hz"], row["mode"]
+                        original = row.get("sidebandOriginal")
+                        apply = row["updated"] is None
+                        if not apply:
                             try:
-                                snr = self.command(index, row["hz"], row["mode"], apply=False)
+                                snr = self.command(index, hz, mode, apply=False)
                             except RuntimeError:
-                                snr = self.command(index, row["hz"], row["mode"], apply=True, edges=edges)
+                                apply = True
+                        if apply:
+                            snr, original = self.apply_tuning(index, hz, mode, row.get("passbandOverride"), original)
                         with self.lock:
                             row.update(snr=snr, updated=time.time())
-                except RuntimeError:
+                            if original is not None:
+                                row["sidebandOriginal"] = original
+                except (OSError, RuntimeError):
                     # Preserve the operator's setting and try again. PCM naturally
                     # stops if the radio lease expires during an outage.
                     with self.lock:
@@ -636,6 +800,14 @@ class Handler(BaseHTTPRequestHandler):
         path = request.path
         if path == "/api/status":
             self.respond(self.server.receiver.status(self.server.lan_monitor_network is not None))
+        elif path == "/api/channels.csv":
+            source = parse_qs(request.query).get("source", [""])[0]
+            try:
+                content = self.server.receiver.export_channels_csv(source)
+            except ValueError as exc:
+                self.respond({"error": str(exc)}, 400)
+            else:
+                self.send(content.encode("utf-8"), "text/csv; charset=utf-8")
         elif path == "/api/audio":
             query = parse_qs(request.query)
             group_id = query.get("group", [None])[0]
@@ -684,7 +856,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted(post=True):
             self.respond({"error": "Use the receiver console to control channels."}, 403)
             return
-        path = urlsplit(self.path).path
+        request = urlsplit(self.path)
+        path = request.path
+        if path == "/api/channels.csv":
+            self.import_channels_csv(parse_qs(request.query).get("source", [""])[0])
+            return
         rename = path == "/api/channel-names"
         match = re.fullmatch(r"/api/channels/(\d{1,2})", path)
         if not rename and (not match or not 1 <= int(match[1]) <= SLOTS):
@@ -745,6 +921,32 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": str(exc)}, 503)
         else:
             self.respond(row)
+
+    def import_channels_csv(self, source):
+        receiver = self.server.receiver
+        lan_monitor = self.server.lan_monitor_network is not None
+        try:
+            self.connection.settimeout(4)
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= MAX_CHANNEL_CSV_BYTES or self.headers.get_content_type() != "text/csv":
+                raise ValueError("Choose a CSV file smaller than 64 KiB.")
+            data = self.rfile.read(size)
+            if len(data) != size:
+                raise ValueError("The CSV upload was incomplete.")
+            result = receiver.import_channels_csv(source, data.decode("utf-8-sig"), lan_monitor)
+        except PermissionError:
+            if source not in ("", MONITOR_GROUP) or receiver.group_is_read_only(source, lan_monitor):
+                self.respond({"error": "This channel group is read-only."}, 403)
+            else:
+                self.respond({"error": "The receiver could not save the imported channels."}, 503)
+        except UnicodeError:
+            self.respond({"error": "Save the CSV as UTF-8 and try again."}, 400)
+        except ValueError as exc:
+            self.respond({"error": str(exc)}, 400)
+        except OSError:
+            self.respond({"error": "The receiver could not save the imported channels."}, 503)
+        else:
+            self.respond(result)
 
     def audio(self):
         receiver = self.server.receiver

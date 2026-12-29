@@ -92,7 +92,7 @@ curl -fsS http://127.0.0.1:8089/api/status |
   python3 -c 'import json, sys; print("\n".join(group["id"] for group in json.load(sys.stdin)["groups"]))'
 ```
 
-Restart the service and choose the group marked **(Listen only)** under **Source**. The console rejects attempts to change the group's shared channel names, frequencies, modes, passbands, or sample rates. When you lock MONITOR, its saved overrides stay in effect and the server also blocks requests to reset them. Listeners can still play audio and use the mixer, spectrum, and audio filters.
+Restart the service and choose the group marked **(Listen only)** under **Source**. The console rejects attempts to change the group's shared channel names, frequencies, modes, passbands, or sample rates. When you lock MONITOR, its saved overrides stay in effect and the server also blocks reset and CSV import requests. Listeners can still play audio and use the mixer, spectrum, and audio filters.
 
 The server enforces the lock for all visitors. Manual tuners are separate from named groups and remain editable.
 

@@ -1,3 +1,4 @@
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -8,8 +9,10 @@ from console import Receiver
 
 class PassbandTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         self.receiver = Receiver({"radio": "radio.example", "radiod_config": None},
-                                 Path("channel-bank.json"), demo=True)
+                                 Path(directory.name) / "channel-bank.json", demo=True)
         self.receiver.demo = False
         self.receiver.bank[0].update(active=True, updated=time.time())
         self.receiver.spectrum = Mock()

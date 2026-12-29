@@ -22,7 +22,7 @@ Press **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) to open
 
 The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
 
-Press **More** to open the floating channel settings panel. On a tuned manual or editable saved MONITOR channel, use **Passband (PB)** to drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
+Press **More** to open the floating channel settings panel. On a tuned manual or editable saved MONITOR channel, use **Passband (PB)** to drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to save the change or **Restore original** to return to the radiod mode’s edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Custom edges are shared and remain with the slot until you restore them or change the receive mode. Protected and linked channels have read-only passbands.
 
 In **AGC**, the **SLOW**, **MED**, and **FAST** buttons show their hang time and recovery rate. Press a preset to apply it immediately. Presets keep the channel’s headroom and threshold. **MANUAL** lets you set AGC on/off, gain when off, headroom, threshold, hang time, and recovery rate. Press **Apply manual settings** to send and save those entries. AGC is available in AM, SAM, USB, LSB, CW-U, and CW-L on tuned manual and editable saved MONITOR channels.
 
@@ -32,7 +32,13 @@ Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24,
 
 After **Start audio**, choose **More → Record PCM** on an active channel, including a listen-only channel. Choose **Stop & save WAV** to download a 16-bit mono PCM file at the received sample rate. The recording takes the console’s incoming samples before browser squelch, blanking, notch, mute, pan, or volume. If the tuning, source, sample rate, or audio connection changes, save the finished file under **Recordings ready to save** before leaving the page.
 
-In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
+In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** reloads the mode’s original edges. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
+
+### Import and export channels
+
+Choose **Manual tuners** or **MONITOR**, then use **Export CSV** to download the configured manual slots or saved MONITOR overrides. The CSV includes the frequency in kHz, mode, AGC profile and values, and any custom lower and upper passband offsets in Hz. Blank AGC and passband fields use the radiod mode defaults.
+
+Use **Import CSV** to update the numbered slots in the selected source. Start with an export or create a UTF-8 CSV with `channel`, `frequency_khz`, and `mode` columns. Unlisted slots keep their settings. Idle manual slots use the imported settings on the next **Tune**. Active manual slots and saved MONITOR slots apply them as radiod confirms tuning. A listen-only MONITOR source allows export. Use the LAN tuning address for import when LAN-only tuning is enabled.
 
 ## Add a group
 
