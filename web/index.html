@@ -42,7 +42,7 @@
       <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
     </section>
     <section id="recording-downloads" class="recording-downloads" aria-label="Recordings ready to save" hidden>
-      <h2>Recordings ready to save</h2>
+      <h2 title="Recordings that ended automatically are available to download here.">Recordings ready to save</h2>
     </section>
     <section aria-labelledby="channels-heading">
       <div class="bank-heading"><h2 id="channels-heading">Channel bank</h2><span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span></div>
@@ -50,7 +50,7 @@
         <label>Source <select id="group-source" title="Choose manual tuners or a receiver group. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
       </div>
-      <div id="channels" class="channels" role="region" aria-label="Channel list" tabindex="0" title="Scroll to see more channels."></div>
+      <div id="channels" class="channels" role="region" aria-label="Channel list" tabindex="0" title="Scroll inside the channel list to see more rows. With the list focused, use the arrow keys or Page Up and Page Down."></div>
     </section>
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
@@ -182,7 +182,7 @@
         <p class="sample-rate-feedback" role="alert" hidden></p>
         <div class="recording-controls">
           <button type="button" class="recording-toggle" title="Record this channel’s raw PCM and save it as a 16-bit WAV file." disabled>Record PCM</button>
-          <span class="recording-status" role="status"></span>
+          <span class="recording-status" role="status" title="Shows whether this channel is recording or why recording has stopped."></span>
         </div>
         <div class="more-settings">
           <section aria-label="Passband tuning">

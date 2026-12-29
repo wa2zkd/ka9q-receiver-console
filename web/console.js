@@ -159,10 +159,15 @@ function syncRecording(card) {
   const recording = Boolean(card.recording);
   const {recordingButton, recordingStatus} = card;
   const label = recording ? "Stop & save WAV" : "Record PCM";
+  const tooltip = recording ? "Stop recording and download this channel’s 16-bit PCM WAV." :
+    !player ? "Start audio before recording a channel." :
+      !card.radio?.active ? "Tune this channel before recording." :
+        "Record this channel’s raw PCM at the received sample rate, before browser filters and mixer settings.";
   const status = recording ? "Recording raw PCM…" : card.recordingMessage ||
     (!player ? "Start audio to record." : card.radio?.active ? "" : "Tune this channel to record.");
   recordingButton.disabled = !recording && !canRecord(card);
   if (recordingButton.textContent !== label) recordingButton.textContent = label;
+  if (recordingButton.title !== tooltip) recordingButton.title = tooltip;
   if (recordingStatus.textContent !== status) recordingStatus.textContent = status;
   recordingButton.setAttribute("aria-pressed", String(recording));
   card.moreButton.toggleAttribute("data-recording", recording);
@@ -180,6 +185,7 @@ function finishRecording(card, download = false) {
   link.href = url;
   link.download = recording.filename;
   link.textContent = recording.filename;
+  link.title = `Download channel ${card.id} as 16-bit mono PCM at ${recording.rate / 1000} kHz.`;
   const downloads = find("recording-downloads");
   link.addEventListener("click", () => {
     // Let the browser start its download before removing the link and releasing the file.
