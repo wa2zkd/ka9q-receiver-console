@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/console.css">
   <script src="/dsp.js" defer></script>
   <script src="/notch-spectrum.js" defer></script>
+  <script src="/pcm-recorder.js" defer></script>
   <script src="/console.js" defer></script>
 </head>
 <body>
@@ -40,18 +41,21 @@
       </label>
       <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
     </section>
+    <section id="recording-downloads" class="recording-downloads" aria-label="Recordings ready to save" hidden>
+      <h2>Recordings ready to save</h2>
+    </section>
     <section aria-labelledby="channels-heading">
       <div class="bank-heading"><h2 id="channels-heading">Channel bank</h2><span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span></div>
       <div class="source-toolbar">
         <label>Source <select id="group-source" title="Choose manual tuners or a receiver group. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
       </div>
-      <div id="channels" class="channels"></div>
+      <div id="channels" class="channels" role="region" aria-label="Channel list" tabindex="0" title="Scroll to see more channels."></div>
     </section>
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.08</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.09</code></span>
     </footer>
   </main>
 
@@ -107,7 +111,7 @@
             <button type="button" class="processor-button" data-settings="sq" aria-label="SQ (Squelch)" title="Open squelch settings.">SQ</button>
             <button type="button" class="processor-button" data-settings="nb" aria-label="NB (Noise blanker)" title="Open noise blanker settings.">NB</button>
             <button type="button" class="processor-button" data-settings="notch" aria-label="NF (Notch filter)" title="Open notch filter settings.">NF</button>
-            <button type="button" class="processor-button" data-settings="more" aria-label="More channel settings" title="Open passband, AGC, and sample rate settings." disabled>More</button>
+            <button type="button" class="processor-button" data-settings="more" aria-label="More channel settings" title="Open recording and receiver options." disabled>More</button>
           </div>
         </div>
       </div>
@@ -176,6 +180,10 @@
           <button type="button" class="processor-close" popovertargetaction="hide" title="Close the floating channel settings panel.">Close</button>
         </div>
         <p class="sample-rate-feedback" role="alert" hidden></p>
+        <div class="recording-controls">
+          <button type="button" class="recording-toggle" title="Record this channel’s raw PCM and save it as a 16-bit WAV file." disabled>Record PCM</button>
+          <span class="recording-status" role="status"></span>
+        </div>
         <div class="more-settings">
           <section aria-label="Passband tuning">
             <h5>Passband (PB)</h5>

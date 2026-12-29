@@ -8,7 +8,7 @@ Open `http://localhost:8089` on the receiver or use its LAN address after enabli
 
 On a phone, turn the screen sideways to open the console. Where the browser supports orientation locking, **Open in landscape** switches to fullscreen landscape.
 
-Choose a named **Source** to see and listen to every channel in that radiod group. Each channel appears as a compact row. The console remembers your source in the browser and opens **MONITOR** by default when available.
+Choose a named **Source** to see and listen to every channel in that radiod group. The channel list shows up to four rows at a time and scrolls independently of the speaker mix and source controls. The console remembers your source in the browser and opens **MONITOR** by default when available.
 
 In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
 
@@ -22,13 +22,15 @@ Press **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) to open
 
 The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
 
-Press **More** on a tuned manual or saved MONITOR channel to open the floating channel settings panel. In **Passband (PB)**, drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
+Press **More** to open the floating channel settings panel. On a tuned manual or editable saved MONITOR channel, use **Passband (PB)** to drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to send the change to the receiver or **Restore original** to return to the previous edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Passband changes are shared and last until the channel is retuned, restored, or the console restarts. Protected and linked channels have read-only passbands.
 
 In **AGC**, the **SLOW**, **MED**, and **FAST** buttons show their hang time and recovery rate. Press a preset to apply it immediately. Presets keep the channel’s headroom and threshold. **MANUAL** lets you set AGC on/off, gain when off, headroom, threshold, hang time, and recovery rate. Press **Apply manual settings** to send and save those entries. AGC is available in AM, SAM, USB, LSB, CW-U, and CW-L on tuned manual and editable saved MONITOR channels.
 
 AGC settings are shared and saved per slot. Manual tuners reapply them on **Tune**, including after a console restart. Saved MONITOR channels restore them automatically after a restart. **Default** clears a MONITOR slot’s saved tuning and AGC settings.
 
 Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24, or 48 kHz. NFM supports 24 or 48 kHz. **Mode default** follows the receive mode, using 24 kHz for NFM and 12 kHz for the other modes. The selection is saved per manual or editable MONITOR slot. Changes apply immediately on a live channel and on the next **Tune** for a standby tuner. Switching to NFM clears a 12 kHz selection. **Default** clears the saved MONITOR sample rate along with the tuning.
+
+After **Start audio**, choose **More → Record PCM** on an active channel, including a listen-only channel. Choose **Stop & save WAV** to download a 16-bit mono PCM file at the received sample rate. The recording takes the console’s incoming samples before browser squelch, blanking, notch, mute, pan, or volume. If the tuning, source, sample rate, or audio connection changes, save the finished file under **Recordings ready to save** before leaving the page.
 
 In USB or LSB, **Both sidebands** temporarily opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** restores the original edges, and tuning the channel again loads the mode’s normal passband. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
@@ -78,4 +80,4 @@ To preview the interface locally without a radio, run `python3 console.py --demo
 
 ## License
 
-The console is distributed under [GPL version 3](LICENSE). The voice squelch, noise blanker, and notch filter were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web).
+The console is distributed under [GPL version 3](LICENSE). The voice squelch, noise blanker, and notch filter were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web). PCM recording follows [WA2N’s raw WAV recorder](https://github.com/wa2n-code/ka9q-web/commit/94550a537bcf92a4ff2f38e91e9a77906818bca5).

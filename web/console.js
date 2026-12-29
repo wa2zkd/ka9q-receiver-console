@@ -2,6 +2,9 @@
 
 const find = id => document.getElementById(id);
 const cards = [];
+const channels = find("channels");
+const VISIBLE_CHANNELS = 4;
+const channelWindowObserver = new ResizeObserver(sizeChannelWindow);
 const MONITOR_GROUP = "radio:MONITOR";
 const AGC_MODES = new Set(["am", "sam", "usb", "lsb", "cwu", "cwl"]);
 const SOURCE_SETTING = "ka9q-channel-bank-source";
@@ -146,6 +149,54 @@ function syncSampleRate(card) {
   // Avoid interrupting the browser’s open picker on each status refresh.
   const value = String(radio?.sampleRate ?? "");
   if (!card.busy && select.value !== value) select.value = value;
+}
+
+function canRecord(card) {
+  return Boolean(player && radioReady && !demo && card.radio?.active && !card.busy);
+}
+
+function syncRecording(card) {
+  const recording = Boolean(card.recording);
+  const {recordingButton, recordingStatus} = card;
+  const label = recording ? "Stop & save WAV" : "Record PCM";
+  const status = recording ? "Recording raw PCM…" : card.recordingMessage ||
+    (!player ? "Start audio to record." : card.radio?.active ? "" : "Tune this channel to record.");
+  recordingButton.disabled = !recording && !canRecord(card);
+  if (recordingButton.textContent !== label) recordingButton.textContent = label;
+  if (recordingStatus.textContent !== status) recordingStatus.textContent = status;
+  recordingButton.setAttribute("aria-pressed", String(recording));
+  card.moreButton.toggleAttribute("data-recording", recording);
+}
+
+function finishRecording(card, download = false) {
+  const recording = card.recording;
+  if (!recording) return;
+  card.recording = null;
+  const wav = recording.wav();
+  card.recordingMessage = wav ? (download ? "WAV download started." : "Recording ended.") : "No PCM received.";
+  if (!wav) return;
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(wav);
+  link.href = url;
+  link.download = recording.filename;
+  link.textContent = recording.filename;
+  const downloads = find("recording-downloads");
+  link.addEventListener("click", () => {
+    // Let the browser start its download before removing the link and releasing the file.
+    setTimeout(() => {
+      link.remove();
+      downloads.hidden = !downloads.querySelector("a");
+    }, 0);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }, {once: true});
+  if (download) {
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+  } else {
+    downloads.append(link);
+    downloads.hidden = false;
+  }
 }
 
 function syncAgc(card) {
@@ -303,21 +354,24 @@ function processingUI(card) {
     !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to widen its passband." :
     wide ? "Restore the original receive passband." : "Receive from −5 to +5 kHz without changing the tuned frequency or mode.";
   const more = card.moreButton;
-  more.disabled = !radioReady || !adjustable || demo;
+  more.disabled = !card.recording && (!radioReady || demo || (!adjustable && !card.radio?.active));
   more.dataset.state = card.radio?.passbandOverride ? "on" : "off";
-  more.title = demo ? "Passband tuning requires a live receiver." :
-    card.radio?.locked ? "This group’s receive passband is read-only." :
-      !adjustable ? "Tune & save this MONITOR slot or use a manual tuner to adjust its passband." :
-        card.radio?.passbandOverride ? "Custom passband active. Open the floating panel to adjust or restore it." :
-          "Open passband, AGC, and sample rate settings.";
-  more.setAttribute("aria-description", card.radio?.locked ? "Read-only" :
+  more.title = demo ? "Recording and receiver settings require a live receiver." :
+    card.recording ? "Recording PCM. Open More to stop and save." :
+      !adjustable ? "Open PCM recording for this channel." :
+        card.radio?.passbandOverride ? "Custom passband active. Open More for passband and recording controls." :
+          "Open recording, passband, AGC, and sample rate settings.";
+  more.setAttribute("aria-description", card.recording ? "Recording PCM" : !adjustable ? "PCM recording" :
     card.radio?.passbandOverride ? "Custom passband active" : "Original passband");
+  el.querySelector(".more-settings").hidden = !adjustable;
+  el.querySelector(".sample-rate-control").hidden = !adjustable;
   repairCount.textContent = `${dsp?.repaired || 0} impulses repaired`;
   updateSquelchStatus(card, mode);
   card.spectrum.sync();
   card.pbSpectrum.sync();
   syncAgc(card);
   syncSampleRate(card);
+  syncRecording(card);
 }
 
 function applyMix() {
@@ -418,6 +472,7 @@ function syncCard(card, data) {
     "Stop listening on this manual tuner and let its radio lease expire.";
   release.disabled = readOnly || card.busy || !radioReady || (data.editable ? !data.saved : !data.active);
   if (changed) {
+    finishRecording(card);
     card.used = 0;
     card.next = 0;
     card.dsp = null;
@@ -444,6 +499,7 @@ async function command(card, action, settings) {
   if (changingPassband && (!canAdjustPassband(card.radio) || !spectrumTarget(card, settings !== undefined).url)) return;
   if (changingAgc && !canAdjustAgc(card)) return;
   if (changingRate && !canAdjustSampleRate(card)) return;
+  if (action === "tune" || action === "release" || action === "reset") finishRecording(card);
   const error = changingRate ? card.sampleRateFeedback : changingAgc ? card.agc.feedback :
     card.el.querySelector(settings !== undefined ? ".pb-feedback" :
     changingPassband ? ".passband-feedback" : ".channel-error");
@@ -507,11 +563,20 @@ function createCard(id) {
   const nameInput = el.querySelector(".channel-name");
   const card = {id, mix, el, nameInput, nameTitle: nameInput.title, nameError: el.querySelector(".channel-name-error"),
     nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i"),
+    recordingButton: el.querySelector(".recording-toggle"), recordingStatus: el.querySelector(".recording-status"),
     sqButton: el.querySelector("[data-settings=sq]"), nbButton: el.querySelector("[data-settings=nb]"),
     notchButton: el.querySelector("[data-settings=notch]"), moreButton: el.querySelector("[data-settings=more]"),
     sqEnabled: el.querySelector("[data-pref=sq]"), nbEnabled: el.querySelector("[data-pref=nb]"),
     notchEnabled: el.querySelector("[data-pref=notch]"),
     nbPanel: el.querySelector("[data-processor=nb]"), repairCount: el.querySelector(".repair-count")};
+  card.recordingButton.addEventListener("click", () => {
+    if (card.recording) finishRecording(card, true);
+    else if (canRecord(card)) {
+      card.recordingMessage = "";
+      card.recording = new PcmRecording(card.radio.hz, card.radio.mode, card.id);
+    }
+    processingUI(card);
+  });
   for (const button of el.querySelectorAll("[data-settings]")) {
     const key = button.dataset.settings;
     const panel = el.querySelector(`[data-processor=${key}]`);
@@ -591,26 +656,41 @@ function createCard(id) {
   return card;
 }
 
+function sizeChannelWindow() {
+  const last = cards[Math.min(cards.length, VISIBLE_CHANNELS) - 1];
+  if (!last) return;
+  const height = last.el.getBoundingClientRect().bottom - cards[0].el.getBoundingClientRect().top;
+  channels.style.setProperty("--channel-window-height", `${Math.ceil(height)}px`);
+}
+
 function resizeBank(count) {
+  if (cards.length === count) return;
   while (cards.length > count) {
     const card = cards.pop();
+    finishRecording(card);
     card.spectrum.stop();
     card.pbSpectrum.stop();
     clearNotchBand(card);
+    channelWindowObserver.unobserve(card.el);
     card.el.remove();
   }
-  if (cards.length === count) return;
   const added = document.createDocumentFragment();
   while (cards.length < count) {
     const card = createCard(cards.length + 1);
     cards.push(card);
     added.append(card.el);
+    if (card.id <= VISIBLE_CHANNELS) channelWindowObserver.observe(card.el);
   }
-  find("channels").append(added);
+  channels.append(added);
+  sizeChannelWindow();
 }
 
 function schedule(card, rate, bytes) {
   if (!card.radio?.active) return;
+  if (card.recording && !card.recording.append(rate, bytes)) {
+    finishRecording(card);
+    processingUI(card);
+  }
   if (card.rate !== rate || !card.dsp) {
     for (const node of card.nodes) node.stop();
     card.nodes.clear();
@@ -657,6 +737,7 @@ function stopAudio(message = "Audio stopped") {
     void current.context.close().catch(() => {});
   }
   for (const card of cards) {
+    finishRecording(card);
     card.nodes.clear();
     card.used = card.next = 0;
     card.dsp = null;
@@ -691,6 +772,7 @@ async function startAudio() {
     card.gain.gain.value = 0;
     card.pan = context.createStereoPanner();
     card.gain.connect(card.pan).connect(master);
+    syncRecording(card);
   }
   applyMix();
   find("speaker").textContent = "Stop audio";
@@ -772,6 +854,7 @@ function updateSources() {
   group = bank.groups.find(item => item.id === source.value) || null;
   const nextKey = group ? JSON.stringify(group) : `manual/${bank.channels.length}`;
   if (nextKey !== sourceKey) {
+    channels.scrollTop = 0;
     if (player) stopAudio();
     for (const card of cards) {
       card.dirty = false;

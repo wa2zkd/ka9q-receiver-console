@@ -654,6 +654,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             asset = {"/": ("index.html", "text/html"), "/console.css": ("console.css", "text/css"),
                      "/console.js": ("console.js", "text/javascript"), "/dsp.js": ("dsp.js", "text/javascript"),
+                     "/pcm-recorder.js": ("pcm-recorder.js", "text/javascript"),
                      "/notch-spectrum.js": ("notch-spectrum.js", "text/javascript")}.get(path)
             if asset:
                 self.send((WEB / asset[0]).read_bytes(), asset[1] + "; charset=utf-8")
