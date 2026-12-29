@@ -8,7 +8,7 @@ Open `http://localhost:8089` on the receiver or use its LAN address after enabli
 
 On a phone, turn the screen sideways to open the console. Where the browser supports orientation locking, **Open in landscape** switches to fullscreen landscape.
 
-Choose a named **Source** to see and listen to every channel in that radiod group. The channel list shows up to four rows at a time and scrolls independently of the speaker mix and source controls. The console remembers your source in the browser and opens **MONITOR** by default when available.
+Choose a named **Source** to see and listen to every channel in that radiod group. Use **Rows** to choose how many channels the scrollable list shows at once. The browser remembers the setting and starts at four rows. Short screens may fit fewer rows, and the other channels remain reachable by scrolling. The console opens **MONITOR** by default when available.
 
 In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
 

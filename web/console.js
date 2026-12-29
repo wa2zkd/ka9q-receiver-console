@@ -3,11 +3,12 @@
 const find = id => document.getElementById(id);
 const cards = [];
 const channels = find("channels");
-const VISIBLE_CHANNELS = 4;
+const channelRows = find("channel-rows");
 const channelWindowObserver = new ResizeObserver(sizeChannelWindow);
 const MONITOR_GROUP = "radio:MONITOR";
 const AGC_MODES = new Set(["am", "sam", "usb", "lsb", "cwu", "cwl"]);
 const SOURCE_SETTING = "ka9q-channel-bank-source";
+const CHANNEL_ROWS_SETTING = "ka9q-channel-bank-rows";
 const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
@@ -24,6 +25,8 @@ const csvExport = find("export-channels");
 const csvStatus = find("channel-csv-status");
 try {
   preferredSource = localStorage.getItem(SOURCE_SETTING) ?? MONITOR_GROUP;
+  const savedRows = localStorage.getItem(CHANNEL_ROWS_SETTING);
+  if ([...channelRows.options].some(option => option.value === savedRows)) channelRows.value = savedRows;
   storage = JSON.parse(localStorage.getItem("ka9q-channel-bank") || "{}") || {};
 } catch {}
 const channelSettings = Array.isArray(storage.channels) ? storage.channels : [];
@@ -668,10 +671,16 @@ function createCard(id) {
 }
 
 function sizeChannelWindow() {
-  const last = cards[Math.min(cards.length, VISIBLE_CHANNELS) - 1];
+  const last = cards[Math.min(cards.length, Number(channelRows.value)) - 1];
   if (!last) return;
   const height = last.el.getBoundingClientRect().bottom - cards[0].el.getBoundingClientRect().top;
   channels.style.setProperty("--channel-window-height", `${Math.ceil(height)}px`);
+}
+
+function observeChannelWindow() {
+  channelWindowObserver.disconnect();
+  for (const card of cards.slice(0, Number(channelRows.value))) channelWindowObserver.observe(card.el);
+  sizeChannelWindow();
 }
 
 function resizeBank(count) {
@@ -682,7 +691,6 @@ function resizeBank(count) {
     card.spectrum.stop();
     card.pbSpectrum.stop();
     clearNotchBand(card);
-    channelWindowObserver.unobserve(card.el);
     card.el.remove();
   }
   const added = document.createDocumentFragment();
@@ -690,10 +698,9 @@ function resizeBank(count) {
     const card = createCard(cards.length + 1);
     cards.push(card);
     added.append(card.el);
-    if (card.id <= VISIBLE_CHANNELS) channelWindowObserver.observe(card.el);
   }
   channels.append(added);
-  sizeChannelWindow();
+  observeChannelWindow();
 }
 
 function schedule(card, rate, bytes) {
@@ -983,6 +990,10 @@ find("group-source").addEventListener("change", event => {
   try { localStorage.setItem(SOURCE_SETTING, preferredSource); } catch {}
   updateSources();
   renderBank();
+});
+channelRows.addEventListener("change", () => {
+  try { localStorage.setItem(CHANNEL_ROWS_SETTING, channelRows.value); } catch {}
+  observeChannelWindow();
 });
 csvExport.addEventListener("click", () => void transferChannelsCsv());
 csvImport.addEventListener("click", () => csvInput.click());

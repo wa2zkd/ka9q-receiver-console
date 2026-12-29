@@ -29,7 +29,9 @@ h2 { font-size:1.1rem; font-weight:670; }
 .master-range { display:grid; gap:.12rem .4rem; grid-template-columns:auto auto; justify-items:start; color:var(--quiet); font-size:.8rem; }
 .master-range input { grid-column:1/-1; width:100%; margin:0; }
 #master-label { font-family:var(--code); }
-.bank-heading { justify-content:space-between; margin:.85rem 0 .4rem; }
+.bank-heading { gap:.5rem; margin:.85rem 0 .4rem; }
+.bank-heading label { display:flex; align-items:center; gap:.35rem; margin-inline-start:auto; color:var(--quiet); font-size:.8rem; }
+.bank-heading select { min-height:1.8rem; padding:.1rem .3rem; }
 .bank-heading span { color:var(--quiet); font:.82rem var(--code); }
 .source-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .75rem; padding:.35rem .55rem; margin-bottom:.45rem; border:1px solid var(--line); border-radius:.5rem; background:#15221d; }
 .source-toolbar label { display:flex; align-items:center; gap:.4rem; color:var(--quiet); font-size:.84rem; }

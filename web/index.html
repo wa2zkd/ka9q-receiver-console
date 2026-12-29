@@ -45,7 +45,18 @@
       <h2 title="Recordings that ended automatically are available to download here.">Recordings ready to save</h2>
     </section>
     <section aria-labelledby="channels-heading">
-      <div class="bank-heading"><h2 id="channels-heading" title="Tune, monitor, and mix the channels in the selected source.">Channel bank</h2><span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span></div>
+      <div class="bank-heading">
+        <h2 id="channels-heading" title="Tune, monitor, and mix the channels in the selected source.">Channel bank</h2>
+        <label>Rows
+          <select id="channel-rows" title="Set how many channel rows to show at once. Scroll to reach the other channels.">
+            <option>1</option><option>2</option><option>3</option><option selected>4</option>
+            <option>5</option><option>6</option><option>7</option><option>8</option>
+            <option>9</option><option>10</option><option>11</option><option>12</option>
+            <option>13</option><option>14</option><option>15</option><option>16</option>
+          </select>
+        </label>
+        <span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span>
+      </div>
       <div class="source-toolbar">
         <label>Source <select id="group-source" title="Choose manual tuners or a receiver group. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
         <button id="export-channels" type="button" title="Download the selected source’s saved frequency, mode, AGC, and passband settings as CSV." disabled>Export CSV</button>
@@ -59,7 +70,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.09</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.10</code></span>
     </footer>
   </main>
 
