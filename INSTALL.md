@@ -24,6 +24,26 @@ systemctl --user status ka9q-receiver-console.service --no-pager
 
 Open `http://localhost:8089/` on the receiver to confirm the default local connection.
 
+## Add a second receiver
+
+Set a display name for the primary receiver and add a `secondary_receiver` object in the existing console configuration. This example uses a Fobos radiod on the same host, centered at 100 MHz. Set the frequency limits to the band's usable range for your radio and keep the second PCM multicast group distinct from the primary `audio_group`.
+
+```json
+{
+  "receiver_name": "RX888",
+  "secondary_receiver": {
+    "receiver_name": "Fobos",
+    "radio": "fobos.local",
+    "audio_group": "239.255.0.18",
+    "frequency_limits_hz": [96350000, 103650000],
+    "default_frequency_hz": 100000000,
+    "modes": ["nfm", "wfm", "am", "usb", "lsb", "cwu", "cwl", "sam"]
+  }
+}
+```
+
+Restart the console. The Fobos manual tuners appear alongside the primary list. The console asks radiod for a separate PCM stream for each tuned slot, including 48 kHz mono PCM for wide FM. The second radio's presets are saved in a separate file beside the primary channel bank. Tune only within the frequencies covered by that radiod instance.
+
 ## Access from the LAN
 
 1. Give the receiver a stable LAN IPv4 address, for example through a DHCP reservation in the router.

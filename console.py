@@ -30,9 +30,11 @@ from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
 
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
-         "cwu": 12000, "cwl": 12000, "nfm": 24000}
+         "cwu": 12000, "cwl": 12000, "nfm": 24000, "wfm": 48000}
 SAMPLE_RATES = (12000, 24000, 48000)
-AGC_MODES = set(MODES) - {"nfm"}
+DEFAULT_MODES = tuple(mode for mode in MODES if mode != "wfm")
+AGC_MODES = set(DEFAULT_MODES) - {"nfm"}
+HF_LIMITS = (100_000, 30_000_000)
 AGC_SPEEDS = {"slow": (1.5, 6), "med": (1.1, 20), "fast": (0.2, 50)}
 AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0),
               "hang": (0, 60), "recovery": (0, 120)}
@@ -61,15 +63,16 @@ def write_state(path, data):
             Path(temp.name).unlink(missing_ok=True)
 
 
-def frequency_hz(value):
-    if not isinstance(value, str) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,3})?", value):
+def frequency_hz(value, limits=HF_LIMITS):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{1,7}(?:\.\d{1,3})?", value):
         raise ValueError("Enter the frequency in kHz, with up to three decimal places.")
     try:
         result = int(Decimal(value) * 1000)
     except InvalidOperation:
         raise ValueError("Enter a valid frequency in kHz.") from None
-    if not 100_000 <= result <= 30_000_000:
-        raise ValueError("Choose a frequency from 100 to 30,000 kHz.")
+    if not limits[0] <= result <= limits[1]:
+        low, high = (f"{edge / 1000:,.3f}".rstrip("0").rstrip(".") for edge in limits)
+        raise ValueError(f"Choose a frequency from {low} to {high} kHz.")
     return result
 
 
@@ -114,6 +117,8 @@ def load_sample_rate(slot, saved):
 
 
 def passband_edges(mode, edges):
+    if mode == "wfm":
+        raise ValueError("Passband tuning is unavailable in wide FM.")
     limit = BIN_TOTAL * spectrum_bin_hz(mode) // 2
     if (not isinstance(edges, (list, tuple)) or len(edges) != 2
             or any(type(edge) is not int for edge in edges)
@@ -146,7 +151,7 @@ def encode_channels_csv(rows):
     return output.getvalue()
 
 
-def read_channels_csv(text):
+def read_channels_csv(text, limits=HF_LIMITS, modes=DEFAULT_MODES):
     reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
     channels = {}
     try:
@@ -166,14 +171,14 @@ def read_channels_csv(text):
                 if not 1 <= channel <= SLOTS or channel in channels:
                     raise ValueError(f"Use unique channel numbers from 1 through {SLOTS}.")
                 mode = fields["mode"].lower().replace("-", "")
-                if mode not in MODES:
+                if mode not in modes:
                     raise ValueError("Select a supported receive mode.")
-                settings = {"hz": frequency_hz(fields["frequency_khz"]), "mode": mode}
+                settings = {"hz": frequency_hz(fields["frequency_khz"], limits), "mode": mode}
                 profile, enabled = fields["agc_profile"].lower(), fields["agc_enabled"].lower()
                 values = {key: float(fields[column]) for column, key in CSV_AGC_FIELDS.items() if fields[column]}
                 if profile or enabled or values:
                     if mode not in AGC_MODES:
-                        raise ValueError("AGC settings are unavailable in NFM.")
+                        raise ValueError("AGC settings are unavailable in FM modes.")
                     if enabled and enabled not in ("true", "false", "on", "off", "1", "0"):
                         raise ValueError("AGC enabled must be true or false.")
                     active = enabled in ("true", "on", "1")
@@ -219,6 +224,21 @@ def rtp_pcm(packet):
 class Receiver:
     def __init__(self, config, state_file, demo=False):
         self.config = config
+        limits = config.get("frequency_limits_hz", HF_LIMITS)
+        if (not isinstance(limits, (list, tuple)) or len(limits) != 2
+                or any(type(edge) is not int for edge in limits) or not 5_000 <= limits[0] < limits[1] <= 2_000_000_000):
+            raise ValueError("frequency_limits_hz must contain increasing minimum and maximum frequencies.")
+        self.frequency_limits = tuple(limits)
+        modes = config.get("modes", DEFAULT_MODES)
+        if (not isinstance(modes, (list, tuple)) or not modes
+                or any(not isinstance(mode, str) or mode not in MODES for mode in modes)
+                or len(set(modes)) != len(modes)):
+            raise ValueError("modes must list unique receive modes supported by the console.")
+        self.modes = tuple(modes)
+        initial_mode = self.modes[0]
+        initial_hz = config.get("default_frequency_hz")
+        if initial_hz is not None and not self.accepts_frequency(initial_hz):
+            raise ValueError("default_frequency_hz must be inside this receiver's frequency range.")
         read_only_groups = config.get("read_only_groups", [])
         if not isinstance(read_only_groups, list) or any(
             not isinstance(source, str) or not re.fullmatch(r"(?:radio|extra):.+", source)
@@ -254,8 +274,11 @@ class Receiver:
         self.groups = read_groups(config)
         self.next_group_scan = time.monotonic() + 3
         self.last_command = [0.0] * (2 * SLOTS)
-        self.bank = [{"id": i + 1, "hz": STARTERS[i] * 1000 if i < len(STARTERS) else None,
-                      "mode": "usb", "active": False, "snr": None, "updated": None}
+        starters = [hz * 1000 for hz in STARTERS if self.accepts_frequency(hz * 1000)]
+        if initial_hz is not None:
+            starters = [initial_hz]
+        self.bank = [{"id": i + 1, "hz": starters[i] if i < len(starters) else None,
+                      "mode": initial_mode, "active": False, "snr": None, "updated": None}
                      for i in range(SLOTS)]
         self.monitor = [dict(row, hz=None) for row in self.bank]
         self.tuners = self.bank + self.monitor
@@ -274,9 +297,9 @@ class Receiver:
             self.hidden_presets = saved[SLOTS:]
             for slot, row in zip(self.bank, saved):
                 hz, mode = row.get("hz"), row.get("mode")
-                if hz is None or (type(hz) is int and 100_000 <= hz <= 30_000_000):
+                if hz is None or self.accepts_frequency(hz):
                     slot["hz"] = hz
-                if mode in MODES:
+                if mode in self.modes:
                     slot["mode"] = mode
                 load_agc(slot, row)
                 load_sample_rate(slot, row)
@@ -284,7 +307,7 @@ class Receiver:
         if self.monitor_file.is_file() and not demo:
             for slot, saved in zip(self.monitor, json.loads(self.monitor_file.read_text())):
                 hz, mode = saved.get("hz"), saved.get("mode")
-                if type(hz) is int and 100_000 <= hz <= 30_000_000 and mode in MODES:
+                if self.accepts_frequency(hz) and mode in self.modes:
                     slot.update(hz=hz, mode=mode, active=True)
                     load_agc(slot, saved)
                     load_sample_rate(slot, saved)
@@ -303,6 +326,12 @@ class Receiver:
             threading.Thread(target=self.receive, daemon=True).start()
             threading.Thread(target=self.renew, daemon=True).start()
 
+    def accepts_frequency(self, hz):
+        return type(hz) is int and self.frequency_limits[0] <= hz <= self.frequency_limits[1]
+
+    def frequency_hz(self, value):
+        return frequency_hz(value, self.frequency_limits)
+
     def group_is_read_only(self, source, lan_monitor=False):
         return source in self.read_only_groups or (
             source == MONITOR_GROUP and self.monitor_lan is not None and not lan_monitor
@@ -314,8 +343,10 @@ class Receiver:
                 self.groups = read_groups(self.config)
                 self.next_group_scan = time.monotonic() + 3
             groups = [dict(group, readOnly=self.group_is_read_only(group["id"], lan_monitor)) for group in self.groups]
-            return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
-                    "sampleRates": SAMPLE_RATES, "modeRates": MODES,
+            return {"demo": self.demo, "radio": self.config["radio"], "modes": self.modes,
+                    "receiverName": self.config.get("receiver_name", self.config["radio"]),
+                    "frequencyLimitsHz": self.frequency_limits, "sampleRates": SAMPLE_RATES,
+                    "modeRates": {mode: MODES[mode] for mode in self.modes},
                     "decoders": {name: decoder_available(path) for name, path in self.decoder_programs.items()},
                     "channels": [dict(row) for row in self.bank], "groups": groups,
                     "monitor": [dict(row) for row in self.monitor], "names": self.names, "lanMonitor": lan_monitor}
@@ -352,7 +383,7 @@ class Receiver:
     def import_channels_csv(self, source, text, lan_monitor=False):
         if self.group_is_read_only(source, lan_monitor) or source not in ("", MONITOR_GROUP):
             raise PermissionError("This channel group is read-only.")
-        channels = read_channels_csv(text)
+        channels = read_channels_csv(text, self.frequency_limits, self.modes)
         monitor = source == MONITOR_GROUP
         start = SLOTS if monitor else 0
         indices = [start + number - 1 for number in sorted(channels)]
@@ -441,7 +472,7 @@ class Receiver:
             match = re.search(r"^Passband (-?\d+(?:\.\d+)?) Hz to (-?\d+(?:\.\d+)?) Hz", reply, re.M)
             if not match or any(abs(float(value) - edge) > 0.06 for value, edge in zip(match.groups(), edges)):
                 raise RuntimeError("Radiod did not confirm the requested passband.")
-        if apply and mode == "nfm":
+        if apply and mode in {"nfm", "wfm"}:
             self.open_native_fm_squelch(index)
         if apply and mode in AGC_MODES and (settings := self.tuners[index].get("agc")):
             self.spectrum.set_agc(hz, mode, self.ssrc_base + index, settings)
@@ -464,6 +495,8 @@ class Receiver:
             raise RuntimeError("Could not open the native FM gate on this channel.") from None
 
     def tune(self, index, hz, mode):
+        if mode not in self.modes or not self.accepts_frequency(hz):
+            raise ValueError("Choose a frequency and mode supported by this receiver.")
         with self.slot_locks[index]:
             with self.lock:
                 row = self.tuners[index]
@@ -509,8 +542,8 @@ class Receiver:
     def set_passband(self, index, hz, mode, edges):
         if self.demo:
             raise ValueError("The live passband cannot be changed in demo mode.")
-        if mode not in MODES:
-            raise ValueError("Select a supported receive mode.")
+        if mode not in self.modes or mode == "wfm":
+            raise ValueError("Passband tuning is unavailable in this receive mode.")
         if edges is not None:
             edges = passband_edges(mode, edges)
         with self.slot_locks[index]:
@@ -626,7 +659,7 @@ class Receiver:
         with self.slot_locks[index], self.lock:
             row = self.tuners[index]
             previous = dict(row)
-            row.update(hz=None, mode="usb", active=False, snr=None, updated=None)
+            row.update(hz=None, mode=self.modes[0], active=False, snr=None, updated=None)
             row.pop("agc", None)
             row.pop("sampleRate", None)
             row.pop("sidebandOriginal", None)
@@ -676,7 +709,7 @@ class Receiver:
                     audio_ssrc = stream["ssrc"] if source.startswith("radio:") else None
                     linked = True
             hz, mode = row["hz"], row["mode"]
-            if not row["active"] or type(hz) is not int or hz < 5_000 or hz > 100_000_000:
+            if not row["active"] or type(hz) is not int or hz < 5_000 or hz > max(100_000_000, self.frequency_limits[1]):
                 raise ValueError("Tune this channel first." if for_decoder else "Tune this channel to see its RF spectrum.")
             if not for_decoder and mode not in MODES:
                 raise ValueError("The spectrum is unavailable in this receive mode.")
@@ -805,18 +838,34 @@ class Handler(BaseHTTPRequestHandler):
         return (host in self.server.hosts and site not in {"cross-site", "same-site"}
                 and (not post or self.headers.get("Origin") == f"http://{host}"))
 
+    def receiver_path(self, path):
+        self.receiver = self.server.receiver
+        if path.startswith("/secondary/api/"):
+            self.receiver = self.server.secondary
+            if self.receiver is None:
+                self.respond({"error": "The second receiver is unavailable."}, 404)
+                return None
+            return path.removeprefix("/secondary")
+        return path
+
     def do_GET(self):
         if not self.trusted():
             self.respond({"error": "Open the receiver console at its configured LAN address."}, 403)
             return
         request = urlsplit(self.path)
-        path = request.path
+        path = self.receiver_path(request.path)
+        if path is None:
+            return
         if path == "/api/status":
-            self.respond(self.server.receiver.status(self.server.lan_monitor_network is not None))
+            lan = self.server.lan_monitor_network is not None
+            status = self.receiver.status(lan)
+            if self.receiver is self.server.receiver and self.server.secondary:
+                status["secondary"] = self.server.secondary.status(lan)
+            self.respond(status)
         elif path == "/api/channels.csv":
             source = parse_qs(request.query).get("source", [""])[0]
             try:
-                content = self.server.receiver.export_channels_csv(source)
+                content = self.receiver.export_channels_csv(source)
             except ValueError as exc:
                 self.respond({"error": str(exc)}, 400)
             else:
@@ -852,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond({"error": "Not found."}, 404)
 
     def spectrum(self, channel, source, include_spectrum):
-        receiver = self.server.receiver
+        receiver = self.receiver
         if receiver.demo:
             self.respond({"error": "Live spectrum is unavailable in demo mode."}, 503)
             return
@@ -873,7 +922,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": "Use the receiver console to control channels."}, 403)
             return
         request = urlsplit(self.path)
-        path = request.path
+        path = self.receiver_path(request.path)
+        if path is None:
+            return
         if match := re.fullmatch(r"/api/decoder/(hfdl|freedv)/([1-9]\d{0,5})", path):
             self.decoder_audio(match[1], int(match[2]), parse_qs(request.query))
             return
@@ -893,7 +944,7 @@ class Handler(BaseHTTPRequestHandler):
             command = json.loads(self.rfile.read(size))
             if not isinstance(command, dict):
                 raise ValueError("Expected a channel command.")
-            receiver = self.server.receiver
+            receiver = self.receiver
             source = command.get("source")
             if isinstance(source, str) and receiver.group_is_read_only(
                 source, self.server.lan_monitor_network is not None,
@@ -913,8 +964,8 @@ class Handler(BaseHTTPRequestHandler):
                     row = receiver.reset_monitor(index)
                 elif action == "release" and source is None:
                     row = receiver.release(index)
-                elif action == "tune" and command.get("mode") in MODES:
-                    row = receiver.tune(index, frequency_hz(command.get("frequency")), command["mode"])
+                elif action == "tune" and command.get("mode") in receiver.modes:
+                    row = receiver.tune(index, receiver.frequency_hz(command.get("frequency")), command["mode"])
                 elif action == "passband":
                     mode = command.get("mode")
                     if "edges" in command:
@@ -923,13 +974,13 @@ class Handler(BaseHTTPRequestHandler):
                         edges = WIDE_SIDEBANDS if command["wide"] else None
                     else:
                         raise ValueError("Choose lower and upper passband edges.")
-                    row = receiver.set_passband(index, frequency_hz(command.get("frequency")), mode, edges)
+                    row = receiver.set_passband(index, receiver.frequency_hz(command.get("frequency")), mode, edges)
                 elif action == "agc":
-                    row = receiver.set_agc(index, frequency_hz(command.get("frequency")), command.get("mode"),
+                    row = receiver.set_agc(index, receiver.frequency_hz(command.get("frequency")), command.get("mode"),
                                            command.get("agc"))
                 elif action == "sample-rate" and {"sampleRate", "frequency"} <= command.keys():
                     frequency = command["frequency"]
-                    hz = None if frequency is None else frequency_hz(frequency)
+                    hz = None if frequency is None else receiver.frequency_hz(frequency)
                     row = receiver.set_sample_rate(index, hz, command.get("mode"), command["sampleRate"])
                 else:
                     raise ValueError("Select a supported receive mode.")
@@ -942,7 +993,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(row)
 
     def import_channels_csv(self, source):
-        receiver = self.server.receiver
+        receiver = self.receiver
         lan_monitor = self.server.lan_monitor_network is not None
         try:
             self.connection.settimeout(4)
@@ -968,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(result)
 
     def decoder_audio(self, kind, channel, query):
-        receiver = self.server.receiver
+        receiver = self.receiver
         program = receiver.decoder_programs[kind]
         if receiver.demo or not decoder_available(program):
             self.respond({"error": "This decoder is unavailable on the receiver host."}, 503)
@@ -1025,7 +1076,7 @@ class Handler(BaseHTTPRequestHandler):
             receiver.decoder_slots.release()
 
     def audio(self):
-        receiver = self.server.receiver
+        receiver = self.receiver
         client = queue.Queue(maxsize=96)
         with receiver.lock:
             accepted = len(receiver.clients) < 4
@@ -1071,7 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
         source.settimeout(timeout)
 
     def group_audio(self, group_id, page_text):
-        receiver = self.server.receiver
+        receiver = self.receiver
         group = next((item for item in receiver.groups if item["id"] == group_id), None)
         if receiver.demo or group is None:
             self.respond({"error": "Unknown channel group."}, 404)
@@ -1159,8 +1210,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ConsoleServer(ThreadingHTTPServer):
-    def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None):
+    def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None, secondary=None):
         self.receiver = receiver
+        self.secondary = secondary
         self.hosts = set(hosts)
         self.group_slots = group_slots
         self.lan_monitor_network = lan_monitor_network
@@ -1174,17 +1226,33 @@ def main():
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
     receiver = Receiver(config, Path(config["state_file"]), demo=args.demo)
+    secondary = None
+    if (extra := config.get("secondary_receiver")) is not None:
+        if not isinstance(extra, dict):
+            raise ValueError("secondary_receiver must contain the second receiver's settings.")
+        for key in ("radio", "audio_group", "frequency_limits_hz"):
+            if key not in extra:
+                raise ValueError(f"secondary_receiver requires {key}.")
+        if (extra["radio"].casefold() == config["radio"].casefold()
+                or extra["audio_group"] == config["audio_group"]):
+            raise ValueError("The second receiver needs its own status and audio multicast groups.")
+        secondary_state = receiver.state_file.with_name(receiver.state_file.stem + ".secondary.json")
+        secondary_config = {"tune": config["tune"], "radiod_config": None,
+                            "hfdl_decoder": None, "freedv_decoder": None, **extra}
+        secondary = Receiver(secondary_config, secondary_state, demo=args.demo)
+        if secondary.ssrc_base == receiver.ssrc_base:
+            secondary.ssrc_base += 32
     group_slots = threading.BoundedSemaphore(4)
     with ExitStack() as stack:
         server = stack.enter_context(ConsoleServer((config["bind"], config["port"]), receiver,
-                                                   config["allowed_hosts"], group_slots))
+                                                   config["allowed_hosts"], group_slots, secondary=secondary))
         lan_server = None
         if receiver.monitor_lan is not None:
             interface, port = receiver.monitor_lan
             host = str(interface.ip)
             lan_host = host if port == 80 else f"{host}:{port}"
             lan_server = stack.enter_context(ConsoleServer((host, port), receiver, [lan_host], group_slots,
-                                                           lan_monitor_network=interface.network))
+                                                           lan_monitor_network=interface.network, secondary=secondary))
 
         def stop_servers():
             if lan_server is not None:
@@ -1194,6 +1262,8 @@ def main():
         def shutdown(*_):
             if not receiver.done.is_set():
                 receiver.done.set()
+                if secondary is not None:
+                    secondary.done.set()
                 threading.Thread(target=stop_servers, daemon=True).start()
 
         signal.signal(signal.SIGINT, shutdown)

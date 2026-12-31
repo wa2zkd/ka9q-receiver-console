@@ -4,10 +4,11 @@ const DECODER_NAMES = {cw: "CW", hfdl: "HFDL", freedv: "FreeDV"};
 const CW_DECODE_MODES = new Set(["usb", "lsb", "cwu", "cwl"]);
 
 class ChannelDecoderPanel {
-  constructor(panel, channel, target, applyMix) {
+  constructor(panel, channel, target, applyMix, api = "/api") {
     this.channel = channel;
     this.target = target;
     this.applyMix = applyMix;
+    this.api = api;
     const find = selector => panel.querySelector(selector);
     this.buttons = [...panel.querySelectorAll("[data-decoder]")];
     this.status = find(".decoder-status");
@@ -217,7 +218,7 @@ class ChannelDecoderPanel {
         query.set("low", this.filter[0]);
         query.set("high", this.filter[1]);
       }
-      const response = await fetch(`/api/decoder/${mode}/${this.channel}?${query}`, {
+      const response = await fetch(`${this.api}/decoder/${mode}/${this.channel}?${query}`, {
         method: "POST", signal: controller.signal,
       });
       if (!response.ok || !response.body) throw new Error((await response.json()).error || "Decoder unavailable.");

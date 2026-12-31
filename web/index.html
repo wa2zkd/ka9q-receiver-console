@@ -61,7 +61,7 @@
         <span id="channel-count" role="status" title="Tuned channels out of all manual slots, or the number of channels and saved presets in the selected group."></span>
       </div>
       <div class="source-toolbar">
-        <label>Source <select id="group-source" title="Choose manual tuners or a receiver group. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
+        <label>Source <select id="group-source" title="Choose manual tuners or a receiver group on the primary radio. Listen only groups allow audio and personal mixer settings."><option value="">Manual tuners</option></select></label>
         <button id="export-channels" type="button" title="Download the selected source’s saved frequency, mode, AGC, and passband settings as CSV." disabled>Export CSV</button>
         <button id="import-channels" type="button" title="Import a CSV into the selected source. Only the channel slots listed in the file are updated." disabled>Import CSV</button>
         <input id="channel-csv" type="file" accept=".csv,text/csv" aria-label="Select a channel CSV file" title="Choose a CSV file with channel numbers and receiver settings." hidden>
@@ -73,7 +73,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.11</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.12</code></span>
     </footer>
   </main>
 
@@ -87,7 +87,7 @@
       <div class="channel-main">
         <header class="channel-head">
           <div class="channel-identity">
-            <h3 title="Channel slot number in the selected source.">Channel <span class="channel-number"></span></h3>
+            <h3 title="Channel slot number on this receiver."><span class="channel-label">Channel</span> <span class="channel-number"></span></h3>
             <span class="channel-state" title="Current tuning state. Waiting for radio indicates a missing recent receiver update.">Standby</span>
           </div>
           <div class="channel-readings">
@@ -102,7 +102,7 @@
           <label title="Choose how the receiver demodulates this channel.">Mode<select class="mode">
             <option value="usb">USB</option><option value="lsb">LSB</option><option value="am">AM</option>
             <option value="sam">SAM</option><option value="cwu">CW-U</option><option value="cwl">CW-L</option>
-            <option value="nfm">NFM</option>
+            <option value="nfm">NFM</option><option value="wfm">WFM</option>
           </select></label>
           <button type="submit" class="tune" title="Apply the frequency and mode to this tuner.">Tune</button>
           <button type="button" class="release" title="Stop listening on this manual tuner and let its radio lease expire." disabled>Release</button>
@@ -152,7 +152,7 @@
           <label class="fader" title="Radio-reported SNR in dB needed to open FM squelch. Audio passes through when the receiver supplies no current SNR.">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
           <label class="check" title="Temporarily bypass FM squelch so you can listen below the threshold."><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
         </div>
-        <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, and NFM.</p>
+        <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, NFM, and WFM.</p>
       </div>
       <div class="processor-settings" data-processor="nb" popover="auto" role="group" aria-label="Noise blanker settings">
         <div class="processor-heading">

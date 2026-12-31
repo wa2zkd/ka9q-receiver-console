@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from the notch, squelch, and noise blanker in wa2n-code/ka9q-web.
 // Each processor handles the mono channel before its stereo pan and volume.
+const FM_MODES = new Set(["nfm", "wfm"]);
 const VOICE_MODES = new Set(["usb", "lsb", "am", "sam"]);
 const NOTCH_MODES = new Set(["usb", "lsb", "cwu", "cwl"]);
 const clip = value => Math.max(0, Math.min(1, value));
@@ -258,7 +259,7 @@ class ChannelDSP {
     }
     this.repaired = this.nb?.repaired || 0;
     this.status = this.voice?.status || "SQ off";
-    if (radio.mode !== "nfm") return;
+    if (!FM_MODES.has(radio.mode)) return;
 
     const enabled = prefs.sq && !prefs.monitor;
     const fresh = Number.isFinite(radio.snr) && Date.now() / 1000 - radio.updated <= 6;

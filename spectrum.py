@@ -18,7 +18,7 @@ BASEBAND_POWER, NOISE_DENSITY = 46, 47
 AGC_ENABLE, HEADROOM, AGC_HANGTIME, AGC_RECOVERY_RATE, AGC_THRESHOLD, GAIN = 62, 63, 64, 65, 67, 68
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
-LINEAR_DEMOD, FM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 3, 4
+LINEAR_DEMOD, FM_DEMOD, WFM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 2, 3, 4
 BIN_HZ = 25
 BIN_TOTAL = 400
 SPECTRUM_LEASE = 100  # About two seconds at the normal 20 ms radio block size.
@@ -72,7 +72,7 @@ def floating(fields, field, fmt="!f"):
 
 
 def spectrum_bin_hz(mode):
-    return 2 * BIN_HZ if mode == "nfm" else BIN_HZ
+    return {"nfm": 2 * BIN_HZ, "wfm": 1000}.get(mode, BIN_HZ)
 
 
 def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None, lifetime=None):
@@ -126,7 +126,7 @@ def spectrum_bins(fields, frequency, bin_hz=BIN_HZ):
 
 def passband(fields, frequency, mode, linked=False):
     preset = fields.get(PRESET, b"").lower()
-    demod = FM_DEMOD if mode == "nfm" else LINEAR_DEMOD
+    demod = {"nfm": FM_DEMOD, "wfm": WFM_DEMOD}.get(mode, LINEAR_DEMOD)
     if (floating(fields, RADIO_FREQUENCY, "!d") != frequency or integer(fields, DEMOD_TYPE) != demod
             or (preset != mode.encode("ascii") and (preset or not linked))):
         return None
@@ -273,7 +273,7 @@ class RadioSpectrum:
                         band = matched_band
                         confirmed_agc = agc_status(fields)
                         meter = meter_status(fields, band)
-                elif linked and ssrc and integer(fields, DEMOD_TYPE) in (LINEAR_DEMOD, FM_DEMOD):
+                elif linked and ssrc and integer(fields, DEMOD_TYPE) in (LINEAR_DEMOD, FM_DEMOD, WFM_DEMOD):
                     if discover:
                         with self.lock:
                             self.linked_status[ssrc] = fields

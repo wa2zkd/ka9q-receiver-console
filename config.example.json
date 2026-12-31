@@ -1,6 +1,7 @@
 {
   "radio": "radio.example",
   "radiod_config": null,
+  "secondary_receiver": null,
   "groups": [],
   "read_only_groups": ["radio:HFDL"],
   "monitor_lan": null,

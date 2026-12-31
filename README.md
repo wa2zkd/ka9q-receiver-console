@@ -46,6 +46,10 @@ See [reusing the installed ka9q-web HFDL and FreeDV engines](INSTALL.md#optional
 
 In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** reloads the mode’s original edges. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
+### Listen to two radios
+
+With a [second radiod configured](INSTALL.md#add-a-second-receiver), the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
+
 ### Import and export channels
 
 Choose **Manual tuners** or **MONITOR**, then use **Export CSV** to download the configured manual slots or saved MONITOR overrides. The CSV includes the frequency in kHz, mode, AGC profile and values, and any custom lower and upper passband offsets in Hz. Blank AGC and passband fields use the radiod mode defaults.
