@@ -32,6 +32,7 @@ try {
 const channelSettings = Array.isArray(storage.channels) ? storage.channels : [];
 const secondarySettings = Array.isArray(storage.secondaryChannels) ? storage.secondaryChannels : [];
 const receiverStatus = card => card.secondary ? bank.secondary : bank;
+const tuningMHz = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6, useGrouping: false});
 
 const portraitPhone = matchMedia("(orientation: portrait) and (max-width: 600px)");
 portraitPhone.addEventListener("change", event => {
@@ -1079,6 +1080,16 @@ async function refresh() {
     find("receiver-status").title = data.demo ? "The preview has no live radio audio." :
       data.lanMonitor ? "Use this LAN address to tune and save MONITOR channels." : "Connected receiver.";
     find("speaker").disabled = demo;
+    const rangeLabel = find("tuning-ranges");
+    if (rangeLabel) {
+      const ranges = [data, data.secondary].filter(radio => radio?.frequencyLimitsHz).map(radio => {
+        const [low, high] = radio.frequencyLimitsHz.map(hz => tuningMHz.format(hz / 1e6));
+        return `${radio.receiverName || radio.radio} ${low}–${high} MHz`;
+      });
+      const rangeText = ranges.length ? `Tuning ranges · ${ranges.join(" · ")}` : "";
+      if (rangeLabel.textContent !== rangeText) rangeLabel.textContent = rangeText;
+      rangeLabel.hidden = !ranges.length;
+    }
     updateSources();
     renderBank();
     for (const card of cards) void refreshNotchBand(card);

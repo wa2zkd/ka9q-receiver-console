@@ -38,6 +38,7 @@ h2 { font-size:1.1rem; font-weight:670; }
 .source-toolbar select { max-width:55vw; padding:.25rem .5rem; }
 .source-toolbar button { min-height:2rem; padding:.2rem .5rem; font-size:.77rem; }
 .source-toolbar p { color:var(--quiet); font-size:.78rem; }
+#tuning-ranges { color:var(--ink); font-family:var(--code); }
 #channel-csv-status { flex-basis:100%; }
 #channel-csv-status[data-error] { color:var(--amber); }
 .channels {

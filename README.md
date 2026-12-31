@@ -48,7 +48,7 @@ In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 
 
 ### Listen to two radios
 
-With a [second radiod configured](INSTALL.md#add-a-second-receiver), the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
+With a [second radiod configured](INSTALL.md#add-a-second-receiver) for a receiver such as a Fobos, the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. The Source toolbar shows the configured tuning range for each radio. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
 
 ### Import and export channels
 

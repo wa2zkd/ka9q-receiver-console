@@ -65,6 +65,7 @@
         <button id="export-channels" type="button" title="Download the selected source’s saved frequency, mode, AGC, and passband settings as CSV." disabled>Export CSV</button>
         <button id="import-channels" type="button" title="Import a CSV into the selected source. Only the channel slots listed in the file are updated." disabled>Import CSV</button>
         <input id="channel-csv" type="file" accept=".csv,text/csv" aria-label="Select a channel CSV file" title="Choose a CSV file with channel numbers and receiver settings." hidden>
+        <p id="tuning-ranges" title="Configured tuning ranges in MHz. Enter channel frequencies in kHz." hidden></p>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
         <p id="channel-csv-status" role="status" title="Whether the channel CSV was saved or imported, or why the transfer failed." hidden></p>
       </div>
