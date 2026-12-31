@@ -22,7 +22,7 @@ class SpectrumView {
       this.draw();
       return;
     }
-    if (this.view?.key === target.key) return;
+    if (this.view?.key === target.key && this.view.url === target.url) return;
     this.stop();
     const request = {...target, controller: new AbortController()};
     this.view = request;
@@ -81,7 +81,8 @@ class SpectrumView {
   }
 
   draw() {
-    const {canvas, frame} = this;
+    const {canvas} = this;
+    const frame = this.frame?.powers ? this.frame : null;
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (width < 100 || height < 80) return;
     const scale = window.devicePixelRatio || 1;
@@ -200,9 +201,10 @@ class NotchSpectrum extends SpectrumView {
 }
 
 class PassbandSpectrum extends SpectrumView {
-  constructor(panel, targetFor, updateBand, hasOverride, setPassband) {
+  constructor(panel, targetFor, updateBand, hasOverride, setPassband, signalMeter) {
     super(panel, targetFor, updateBand);
     this.hasOverride = hasOverride;
+    this.signalMeter = signalMeter;
     this.inputs = [...panel.querySelectorAll(".pb-edge")];
     this.apply = panel.querySelector(".pb-apply");
     this.restore = panel.querySelector(".pb-restore");
@@ -296,10 +298,12 @@ class PassbandSpectrum extends SpectrumView {
       if (this.frame) this.notice("Waiting for the receiver to confirm the passband…");
       return;
     }
-    const span = this.frame.binHz * this.frame.powers.length / 2;
-    for (const input of this.inputs) {
-      input.min = -span;
-      input.max = span;
+    if (this.frame.powers) {
+      const span = this.frame.binHz * this.frame.powers.length / 2;
+      for (const input of this.inputs) {
+        input.min = -span;
+        input.max = span;
+      }
     }
     if (!this.edited) {
       this.inputs[0].value = Math.round(band.lowHz);
@@ -322,6 +326,8 @@ class PassbandSpectrum extends SpectrumView {
   draw() {
     super.draw();
     this.updateControls();
+    const notice = this.frame ? "RF power unavailable." : this.status.textContent;
+    this.signalMeter.update(this.frame?.meter, notice);
   }
 
   drawOverlay(ctx, {x, top, bottom, span}) {

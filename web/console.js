@@ -13,7 +13,7 @@ const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
   rejectTone: true, rejectImpulse: true, sensitivity: 50, notchFrequency: 1000, notchWidth: 30,
-  notchRfHz: null, fmThreshold: 8, monitor: false};
+  notchRfHz: null, fmThreshold: 8, monitor: false, meterScale: "dbm"};
 let storage = {};
 let preferredSource = MONITOR_GROUP;
 let radioReady = false, demo = false, player = null, heardAudio = false;
@@ -369,13 +369,15 @@ function processingUI(card) {
     wide ? "Restore the original receive passband." : "Receive from −5 to +5 kHz without changing the tuned frequency or mode.";
   const more = card.moreButton;
   more.disabled = !card.recording && (!radioReady || demo || (!adjustable && !card.radio?.active));
-  more.dataset.state = card.radio?.passbandOverride ? "on" : "off";
+  more.dataset.state = card.radio?.passbandOverride || card.decoder.mode ? "on" : "off";
   more.title = demo ? "Recording and receiver settings require a live receiver." :
     card.recording ? "Recording PCM. Open More to stop and save." :
-      !adjustable ? "Open PCM recording for this channel." :
-        card.radio?.passbandOverride ? "Custom passband active. Open More for passband and recording controls." :
-          "Open recording, passband, AGC, and sample rate settings.";
-  more.setAttribute("aria-description", card.recording ? "Recording PCM" : !adjustable ? "PCM recording" :
+      card.decoder.mode ? `${DECODER_NAMES[card.decoder.mode]} decoder selected. Open More for decoder controls.` :
+      !adjustable ? "Open the meter, PCM recording, and decoders for this channel." :
+        card.radio?.passbandOverride ? "Custom passband active. Open More for the meter, passband, and recording controls." :
+          "Open the meter, decoders, recording, passband, AGC, and sample rate settings.";
+  more.setAttribute("aria-description", card.recording ? "Recording PCM" :
+    card.decoder.mode ? `${DECODER_NAMES[card.decoder.mode]} selected` : !adjustable ? "Meter, recording, and decoders" :
     card.radio?.passbandOverride ? "Custom passband active" : "Original passband");
   el.querySelector(".more-settings").hidden = !adjustable;
   el.querySelector(".sample-rate-control").hidden = !adjustable;
@@ -386,19 +388,25 @@ function processingUI(card) {
   syncAgc(card);
   syncSampleRate(card);
   syncRecording(card);
+  card.decoder.sync();
 }
 
 function applyMix() {
   const hasSolo = cards.some(card => card.radio?.active && card.mix.solo);
   find("clear-solo").disabled = !cards.some(card => card.mix.solo);
-  find("master-label").textContent = `${find("master-volume").value}%`;
-  if (!player) return;
-  const now = player.context.currentTime;
-  player.master.gain.setTargetAtTime(Number(find("master-volume").value) / 100, now, 0.03);
+  const master = Number(find("master-volume").value);
+  find("master-label").textContent = `${master}%`;
+  const now = player?.context.currentTime;
+  if (player) player.master.gain.setTargetAtTime(master / 100, now, 0.03);
   for (const card of cards) {
     const on = card.radio?.active && !card.mix.mute && (!hasSolo || card.mix.solo);
-    card.gain.gain.setTargetAtTime(on ? card.mix.volume / 100 : 0, now, 0.015);
-    card.pan.pan.setTargetAtTime(card.mix.pan / 100, now, 0.025);
+    const gain = on ? card.mix.volume / 100 : 0;
+    const pan = card.mix.pan / 100;
+    card.decoder.setPlayback(gain * master / 100, pan);
+    if (player) {
+      card.gain.gain.setTargetAtTime(card.decoder.audio ? 0 : gain, now, 0.015);
+      card.pan.pan.setTargetAtTime(pan, now, 0.025);
+    }
   }
 }
 
@@ -487,6 +495,7 @@ function syncCard(card, data) {
   release.disabled = readOnly || card.busy || !radioReady || (data.editable ? !data.saved : !data.active);
   if (changed) {
     finishRecording(card);
+    card.decoder.resetCw();
     card.used = 0;
     card.next = 0;
     card.dsp = null;
@@ -583,6 +592,11 @@ function createCard(id) {
     sqEnabled: el.querySelector("[data-pref=sq]"), nbEnabled: el.querySelector("[data-pref=nb]"),
     notchEnabled: el.querySelector("[data-pref=notch]"),
     nbPanel: el.querySelector("[data-processor=nb]"), repairCount: el.querySelector(".repair-count")};
+  card.decoder = new ChannelDecoderPanel(el.querySelector(".decoder-panel"), id, () => ({
+    ...card.radio, source: card.radio?.source || "", ready: radioReady, demo, audio: Boolean(player),
+    available: bank?.decoders, shift: card.pbSpectrum?.frame?.passband?.shiftHz,
+  }), applyMix);
+  el.querySelector(".decoder-buttons").addEventListener("click", () => processingUI(card));
   card.recordingButton.addEventListener("click", () => {
     if (card.recording) finishRecording(card, true);
     else if (canRecord(card)) {
@@ -616,10 +630,33 @@ function createCard(id) {
       processingUI(card);
     },
     (frame, key) => rememberNotchBand(card, frame, key));
-  card.pbSpectrum = new PassbandSpectrum(el.querySelector(".passband-panel"),
-    () => canAdjustPassband(card.radio) ? spectrumTarget(card, true) : {message: "This passband is read-only."},
-    (frame, key) => rememberNotchBand(card, frame, key),
-    () => Boolean(card.radio?.passbandOverride), edges => command(card, "passband", edges));
+  const morePanel = el.querySelector(".passband-panel");
+  morePanel.addEventListener("beforetoggle", event => {
+    if (event.newState === "open") {
+      for (const section of morePanel.querySelectorAll(".more-settings > details")) section.open = false;
+    }
+  });
+  const passbandSection = morePanel.querySelector(".passband-section");
+  const meterSection = morePanel.querySelector(".signal-meter-panel");
+  const signalMeter = new SignalMeter(meterSection, mix.meterScale, scale => {
+    mix.meterScale = scale;
+    saveMix(card);
+  });
+  card.pbSpectrum = new PassbandSpectrum(morePanel, () => {
+    const adjustable = canAdjustPassband(card.radio);
+    if (!adjustable && !meterSection.open) return {message: "This passband is read-only."};
+    if (card.radio?.source?.startsWith("extra:")) return {message: "RF readings are unavailable for this PCM source."};
+    const target = spectrumTarget(card, true);
+    if (!target.url) return target;
+    return adjustable && passbandSection.open ? target : {...target, url: `${target.url}&view=passband`};
+  }, (frame, key) => rememberNotchBand(card, frame, key),
+  () => Boolean(card.radio?.passbandOverride), edges => command(card, "passband", edges), signalMeter);
+  for (const section of [passbandSection, meterSection]) {
+    section.addEventListener("toggle", () => {
+      card.pbSpectrum.sync();
+      card.pbSpectrum.draw();
+    });
+  }
   el.querySelector(".sideband-toggle").addEventListener("click", () => void command(card, "passband"));
   nameInput.setAttribute("aria-label", `Name for channel ${number}`);
   nameInput.addEventListener("input", () => { card.nameDirty = true; });
@@ -688,6 +725,7 @@ function resizeBank(count) {
   while (cards.length > count) {
     const card = cards.pop();
     finishRecording(card);
+    card.decoder.stop();
     card.spectrum.stop();
     card.pbSpectrum.stop();
     clearNotchBand(card);
@@ -723,6 +761,7 @@ function schedule(card, rate, bytes) {
     card.buffer[card.used++] = source.getInt16(offset, true) / 32768;
     if (card.used < card.buffer.length) continue;
     card.used = 0;
+    card.decoder.feedCw(rate, card.buffer);
     const context = player.context;
     const now = context.currentTime;
     if (card.next < now + 0.01) card.next = now + 0.16;
@@ -756,6 +795,7 @@ function stopAudio(message = "Audio stopped") {
   }
   for (const card of cards) {
     finishRecording(card);
+    card.decoder.stopAudio();
     card.nodes.clear();
     card.used = card.next = 0;
     card.dsp = null;
@@ -791,6 +831,7 @@ async function startAudio() {
     card.pan = context.createStereoPanner();
     card.gain.connect(card.pan).connect(master);
     syncRecording(card);
+    card.decoder.sync();
   }
   applyMix();
   find("speaker").textContent = "Stop audio";
@@ -938,6 +979,7 @@ function updateSources() {
     channels.scrollTop = 0;
     if (player) stopAudio();
     for (const card of cards) {
+      card.decoder.stop();
       card.dirty = false;
       card.refreshInputs = true;
       card.el.querySelector(".channel-error").hidden = true;
@@ -1030,6 +1072,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   for (const card of cards) {
+    card.decoder.stop();
     card.spectrum.stop();
     card.pbSpectrum.stop();
     clearNotchBand(card);

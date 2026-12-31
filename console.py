@@ -19,11 +19,12 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from decoders import DecoderStream, FREEDV_EDGES, decoder_available, decoder_programs, freedv_edges
 from groups import read_groups
 from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
 
@@ -246,6 +247,8 @@ class Receiver:
         self.slot_locks = [threading.Lock() for _ in range(2 * SLOTS)]
         self.clients = set()
         self.monitor_clients = set()
+        self.decoder_programs = decoder_programs(config)
+        self.decoder_slots = threading.BoundedSemaphore(4)
         self.ssrc_base = 1_500_000_000 + 32 * secrets.randbelow(10_000_000)
         self.spectrum = RadioSpectrum(config["radio"])
         self.groups = read_groups(config)
@@ -313,6 +316,7 @@ class Receiver:
             groups = [dict(group, readOnly=self.group_is_read_only(group["id"], lan_monitor)) for group in self.groups]
             return {"demo": self.demo, "radio": self.config["radio"], "modes": list(MODES),
                     "sampleRates": SAMPLE_RATES, "modeRates": MODES,
+                    "decoders": {name: decoder_available(path) for name, path in self.decoder_programs.items()},
                     "channels": [dict(row) for row in self.bank], "groups": groups,
                     "monitor": [dict(row) for row in self.monitor], "names": self.names, "lanMonitor": lan_monitor}
 
@@ -649,7 +653,7 @@ class Receiver:
             row = self.monitor[index]
             return row["hz"], row["mode"], row.get("sampleRate", MODES[row["mode"]])
 
-    def spectrum_target(self, channel, source):
+    def spectrum_target(self, channel, source, for_decoder=False):
         """Resolve an existing audio slot. The browser cannot supply a radio command."""
         index = channel - 1
         with self.lock:
@@ -673,12 +677,21 @@ class Receiver:
                     linked = True
             hz, mode = row["hz"], row["mode"]
             if not row["active"] or type(hz) is not int or hz < 5_000 or hz > 100_000_000:
-                raise ValueError("Tune this channel to see its RF spectrum.")
-            if mode not in MODES:
+                raise ValueError("Tune this channel first." if for_decoder else "Tune this channel to see its RF spectrum.")
+            if not for_decoder and mode not in MODES:
                 raise ValueError("The spectrum is unavailable in this receive mode.")
             if not linked and (not row["updated"] or time.time() - row["updated"] > 7):
                 raise RuntimeError("Waiting for the radio to confirm tuning.")
             return hz, mode, audio_ssrc, linked
+
+    def decoder_target(self, kind, channel, source):
+        if source.startswith("extra:"):
+            raise ValueError("Native decoding requires a channel on this radiod receiver.")
+        hz = self.spectrum_target(channel, source, for_decoder=True)[0]
+        minimum = 1_000_000 if kind == "hfdl" else 100_000
+        if not minimum <= hz <= 30_000_000:
+            raise ValueError(f"Tune between {minimum // 1000} and 30,000 kHz for this decoder.")
+        return hz
 
     def release(self, index):
         with self.slot_locks[index], self.lock:
@@ -827,6 +840,9 @@ class Handler(BaseHTTPRequestHandler):
             asset = {"/": ("index.html", "text/html"), "/console.css": ("console.css", "text/css"),
                      "/console.js": ("console.js", "text/javascript"), "/dsp.js": ("dsp.js", "text/javascript"),
                      "/pcm-recorder.js": ("pcm-recorder.js", "text/javascript"),
+                     "/cw-decoder.js": ("cw-decoder.js", "text/javascript"),
+                     "/decoder-panel.js": ("decoder-panel.js", "text/javascript"),
+                     "/signal-meter.js": ("signal-meter.js", "text/javascript"),
                      "/notch-spectrum.js": ("notch-spectrum.js", "text/javascript")}.get(path)
             if asset:
                 self.send((WEB / asset[0]).read_bytes(), asset[1] + "; charset=utf-8")
@@ -858,6 +874,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         path = request.path
+        if match := re.fullmatch(r"/api/decoder/(hfdl|freedv)/([1-9]\d{0,5})", path):
+            self.decoder_audio(match[1], int(match[2]), parse_qs(request.query))
+            return
         if path == "/api/channels.csv":
             self.import_channels_csv(parse_qs(request.query).get("source", [""])[0])
             return
@@ -947,6 +966,63 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": "The receiver could not save the imported channels."}, 503)
         else:
             self.respond(result)
+
+    def decoder_audio(self, kind, channel, query):
+        receiver = self.server.receiver
+        program = receiver.decoder_programs[kind]
+        if receiver.demo or not decoder_available(program):
+            self.respond({"error": "This decoder is unavailable on the receiver host."}, 503)
+            return
+        source = query.get("source", [""])[0]
+        try:
+            hz = receiver.decoder_target(kind, channel, source)
+            edges = freedv_edges(query.get("low", [str(FREEDV_EDGES[0])])[0],
+                                 query.get("high", [str(FREEDV_EDGES[1])])[0])
+        except ValueError as exc:
+            self.respond({"error": str(exc)}, 400)
+            return
+        except RuntimeError as exc:
+            self.respond({"error": str(exc)}, 503)
+            return
+        if not receiver.decoder_slots.acquire(blocking=False):
+            self.respond({"error": "The receiver already has four active decoder sessions."}, 429)
+            return
+
+        def still_tuned():
+            try:
+                return receiver.decoder_target(kind, channel, source) == hz
+            except (ValueError, RuntimeError):
+                return False
+
+        def emit(event):
+            self.wfile.write(json.dumps(event, allow_nan=False).encode() + b"\n")
+
+        stream = DecoderStream(receiver.config, kind, program, hz, edges)
+        try:
+            self.close_connection = True
+            self.connection.settimeout(4)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            with closing(stream.events(receiver.done, still_tuned, self.join_group, rtp_pcm)) as events:
+                try:
+                    for event in events:
+                        try:
+                            emit(event)
+                        except OSError:
+                            return
+                except RuntimeError as exc:
+                    emit({"type": "error", "text": str(exc)})
+                except OSError as exc:
+                    print(f"Decoder input error: {exc}", flush=True)
+                    emit({"type": "error", "text": "The decoder input closed. See the receiver service log."})
+        except OSError:
+            pass
+        finally:
+            receiver.decoder_slots.release()
 
     def audio(self):
         receiver = self.server.receiver

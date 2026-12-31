@@ -14,6 +14,7 @@ STATUS_PORT = 5006
 COMMAND_TAG, BIN_BYTE_DATA, SPECTRUM_BASE = 1, 9, 11
 OUTPUT_SSRC, OUTPUT_SAMPRATE, RADIO_FREQUENCY = 18, 20, 33
 SHIFT_FREQUENCY, LOW_EDGE, HIGH_EDGE, DEMOD_TYPE = 36, 39, 40, 48
+BASEBAND_POWER, NOISE_DENSITY = 46, 47
 AGC_ENABLE, HEADROOM, AGC_HANGTIME, AGC_RECOVERY_RATE, AGC_THRESHOLD, GAIN = 62, 63, 64, 65, 67, 68
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
@@ -74,7 +75,7 @@ def spectrum_bin_hz(mode):
     return 2 * BIN_HZ if mode == "nfm" else BIN_HZ
 
 
-def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None):
+def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None, lifetime=None):
     packet = bytearray([1])
 
     def add(field, value):
@@ -88,7 +89,10 @@ def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None):
         add(RADIO_FREQUENCY, struct.pack("!d", frequency))
         add(BIN_COUNT, struct.pack("!H", BIN_TOTAL))
         add(RESOLUTION_BW, struct.pack("!f", bin_hz))
-        add(LIFETIME, bytes([SPECTRUM_LEASE]))
+        if lifetime is None:
+            lifetime = SPECTRUM_LEASE
+    if lifetime is not None:
+        add(LIFETIME, struct.pack("!H", lifetime).lstrip(b"\0"))
     if agc is not None:
         add(AGC_ENABLE, bytes([agc["enabled"]]))
         for name, field in AGC_FIELDS.items():
@@ -135,6 +139,17 @@ def passband(fields, frequency, mode, linked=False):
     if shift is None and mode in {"cwu", "cwl"}:
         return None
     return {"lowHz": low, "highHz": high, "shiftHz": shift or 0, "sampleRate": rate}
+
+
+def meter_status(fields, band):
+    """Match ka9q-web's meter inputs using radiod's dB and dB/Hz status."""
+    power = floating(fields, BASEBAND_POWER)
+    if not band or power is None:
+        return None
+    density = floating(fields, NOISE_DENSITY)
+    bandwidth = band["highHz"] - band["lowHz"]
+    return {"powerDbm": power,
+            "noiseDbm": None if density is None else density + 10 * math.log10(bandwidth)}
 
 
 def agc_status(fields):
@@ -192,7 +207,7 @@ class RadioSpectrum:
         group = (address, STATUS_PORT)
         spectrum_tag = secrets.randbits(32)
         audio_tag = secrets.randbits(32)
-        powers = band = confirmed_agc = None
+        powers = band = confirmed_agc = meter = None
         bin_hz = spectrum_bin_hz(mode)
         include_spectrum = spectrum_ssrc is not None
         discover = False
@@ -203,9 +218,11 @@ class RadioSpectrum:
                     self.linked_status.clear()
                     self.last_discovery = now
                     discover = True
-                band = passband(self.linked_status.get(audio_ssrc, {}), frequency, mode, linked=True)
+                cached = self.linked_status.get(audio_ssrc, {})
+                band = passband(cached, frequency, mode, linked=True)
+                meter = meter_status(cached, band)
         if not include_spectrum and linked and not discover:
-            return {"centerHz": frequency, "mode": mode, "passband": band, "agc": None}
+            return {"centerHz": frequency, "mode": mode, "passband": band, "agc": None, "meter": meter}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as status, \
                 socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             status.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -255,13 +272,17 @@ class RadioSpectrum:
                     if matched_band:
                         band = matched_band
                         confirmed_agc = agc_status(fields)
+                        meter = meter_status(fields, band)
                 elif linked and ssrc and integer(fields, DEMOD_TYPE) in (LINEAR_DEMOD, FM_DEMOD):
                     if discover:
                         with self.lock:
                             self.linked_status[ssrc] = fields
                     if ssrc == audio_ssrc:
-                        band = passband(fields, frequency, mode, linked=True) or band
+                        matched_band = passband(fields, frequency, mode, linked=True)
+                        if matched_band:
+                            band = matched_band
+                            meter = meter_status(fields, band)
         if include_spectrum and powers is None:
             raise RuntimeError("Waiting for live spectrum from the radio.")
         return {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers,
-                "passband": band, "agc": confirmed_agc}
+                "passband": band, "agc": confirmed_agc, "meter": meter}

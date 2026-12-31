@@ -131,10 +131,35 @@ h2 { font-size:1.1rem; font-weight:670; }
 .recording-status { color:var(--quiet); font-size:.8rem; }
 .recording-downloads { padding:.4rem 0; font-size:.8rem; }
 .recording-downloads a { color:var(--accent); overflow-wrap:anywhere; }
+.decoder-panel { border-block:1px solid var(--line); padding:.3rem 0; }
+.decoder-panel summary,.signal-meter-panel summary,.more-settings summary { cursor:pointer; font-size:.82rem; font-weight:650; }
+.decoder-buttons,.decoder-controls { display:flex; align-items:end; flex-wrap:wrap; gap:.35rem .5rem; }
+.decoder-buttons { margin:.3rem 0; }
+.decoder-panel button { min-height:2rem; padding:.2rem .5rem; font-size:.8rem; }
+.decoder-buttons button[aria-pressed=true],.freedv-listen[aria-pressed=true] { color:var(--accent); border-color:#8ca66d; }
+.decoder-panel input[type=number] { width:5rem; min-height:2rem; padding:.2rem .35rem; font:.8rem var(--code); }
+.decoder-panel textarea {
+  width:100%; margin:.3rem 0 0; padding:.4rem; resize:vertical;
+  color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:.35rem; font:.78rem var(--code);
+}
+.decoder-panel textarea:focus-visible { outline:2px solid var(--accent); }
+.freedv-signal { color:var(--quiet); font:.75rem var(--code); }
+.signal-meter-panel { border-block-end:1px solid var(--line); padding-block-end:.3rem; }
+.signal-meter-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .85rem; margin-block-start:.3rem; }
+.signal-meter-face { display:block; width:min(100%,18rem); height:auto; color:var(--ink); }
+.signal-meter-face text { fill:currentColor; text-anchor:middle; dominant-baseline:central; font:650 10px var(--code); }
+.signal-meter-face path,.signal-meter-face line { fill:none; stroke:currentColor; stroke-width:2; }
+.signal-meter-face .signal-meter-high { color:#ff9b93; }
+.signal-meter-face .signal-meter-noise { color:#8bc9ff; }
+.signal-meter-face .signal-meter-hub { fill:currentColor; }
+.signal-meter-readout { display:grid; gap:.25rem; min-width:10rem; }
+.signal-meter-readout label { display:flex; align-items:center; gap:.35rem; }
+.signal-meter-type { width:auto; }
+.signal-meter-value { color:var(--quiet); font:.8rem var(--code); }
 .more-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; }
-.more-settings > section { display:grid; align-content:start; gap:.3rem; min-width:0; }
-.more-settings > section + section { border-inline-start:1px solid var(--line); padding-inline-start:.75rem; }
-.more-settings h5 { margin:0; font-size:.82rem; }
+.more-settings > details { min-width:0; }
+.more-settings > details + details { border-inline-start:1px solid var(--line); padding-inline-start:.75rem; }
+.more-section-controls { display:grid; gap:.3rem; margin-block-start:.3rem; }
 .agc-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.35rem .5rem; }
 .agc-options button { min-height:2.3rem; padding:.25rem .4rem; font-size:.8rem; }
 .agc-timing { display:block; color:var(--quiet); font:.72rem var(--code); }

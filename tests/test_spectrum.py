@@ -2,9 +2,9 @@ import struct
 import unittest
 
 from spectrum import (
-    BIN_BYTE_DATA, BIN_COUNT, BIN_HZ, BIN_TOTAL, COMMAND_TAG, DEMOD_TYPE, HIGH_EDGE,
-    LOW_EDGE, OUTPUT_SAMPRATE, OUTPUT_SSRC, PRESET, RADIO_FREQUENCY, RESOLUTION_BW,
-    SHIFT_FREQUENCY, SPECTRUM_BASE, SPECTRUM_STEP, command, passband, spectrum_bins,
+    BASEBAND_POWER, BIN_BYTE_DATA, BIN_COUNT, BIN_HZ, BIN_TOTAL, COMMAND_TAG, DEMOD_TYPE, HIGH_EDGE,
+    LOW_EDGE, NOISE_DENSITY, OUTPUT_SAMPRATE, OUTPUT_SSRC, PRESET, RADIO_FREQUENCY, RESOLUTION_BW,
+    SHIFT_FREQUENCY, SPECTRUM_BASE, SPECTRUM_STEP, command, meter_status, passband, spectrum_bins,
     spectrum_bin_hz, status_fields,
 )
 
@@ -42,6 +42,19 @@ class SpectrumTests(unittest.TestCase):
         self.assertIsNone(passband(fields, 8912000, "usb"))
         fields.pop(SHIFT_FREQUENCY)
         self.assertIsNone(passband(fields, 8912000, "cwl"))
+
+    def test_meter_uses_power_and_integrates_noise_over_confirmed_passband(self):
+        fields = status_fields(status(
+            (BASEBAND_POWER, struct.pack("!f", -85)),
+            (NOISE_DENSITY, struct.pack("!f", -150)),
+        ))
+        band = {"lowHz": 200, "highHz": 1200}
+        self.assertEqual(meter_status(fields, band), {"powerDbm": -85, "noiseDbm": -120})
+        self.assertIsNone(meter_status(fields, None))
+        fields.pop(NOISE_DENSITY)
+        self.assertEqual(meter_status(fields, band), {"powerDbm": -85, "noiseDbm": None})
+        fields[BASEBAND_POWER] = struct.pack("!f", float("-inf"))
+        self.assertIsNone(meter_status(fields, band))
 
     def test_audio_poll_has_no_tuning_or_lifetime_fields(self):
         packet = command(123, 456)

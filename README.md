@@ -32,6 +32,18 @@ Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24,
 
 After **Start audio**, choose **More → Record PCM** on an active channel, including a listen-only channel. Choose **Stop & save WAV** to download a 16-bit mono PCM file at the received sample rate. The recording takes the console’s incoming samples before browser squelch, blanking, notch, mute, pan, or volume. If the tuning, source, sample rate, or audio connection changes, save the finished file under **Recordings ready to save** before leaving the page.
 
+Open **More → Meter** for the ka9q-web analog RF dial. It shows the selected channel’s received power with browser audio on or off. Choose dBm, S-units, µV, dBµV, or SNR. The SNR dial shows signal in red and noise in blue. The scale is saved in the browser for that channel. An RF reading requires radiod status for the tuned channel.
+
+### Decoders
+
+Open **More → Decoders** on a channel. Select the same decoder again to stop it. CW and HFDL offer **Save Text**, **Copy**, and **Clear**. Native decoders have separate receive streams that follow the tuned frequency without changing the channel’s listening mode, passband, or group permissions.
+
+- **CW** decodes Morse tones from the channel’s audio in USB, LSB, CW-U, and CW-L after **Start audio**. The pitch defaults to the receiver’s shift in CW-U and CW-L and to 500 Hz in USB and LSB. Use **Pitch** for tones farther away. **Auto pitch** follows a nearby tone and shows the estimated speed.
+- **HFDL** runs `dumphfdl` on the host and reads a private 12 kHz I/Q stream. It can decode with browser audio stopped.
+- **FreeDV** uses the RADE V2 receiver on private 8 kHz USB audio. Its filter starts at 800–2,200 Hz. **Apply edges** changes that private filter and restarts reception. **Listen** plays decoded speech through the channel’s volume, pan, mute, and solo settings.
+
+See [reusing the installed ka9q-web HFDL and FreeDV engines](INSTALL.md#optional-decoder-engines).
+
 In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 kHz on a manual tuner or saved MONITOR channel. **Restore passband** reloads the mode’s original edges. Signals at the same audio pitch can overlap when both sides are received, so one notch may attenuate both.
 
 ### Import and export channels
@@ -86,4 +98,4 @@ To preview the interface locally without a radio, run `python3 console.py --demo
 
 ## License
 
-The console is distributed under [GPL version 3](LICENSE). The voice squelch, noise blanker, and notch filter were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web). PCM recording follows [WA2N’s raw WAV recorder](https://github.com/wa2n-code/ka9q-web/commit/94550a537bcf92a4ff2f38e91e9a77906818bca5).
+The console is distributed under [GPL version 3](LICENSE). The voice squelch, noise blanker, and notch filter were adapted from [ka9q-web](https://github.com/wa2n-code/ka9q-web). PCM recording follows [WA2N’s raw WAV recorder](https://github.com/wa2n-code/ka9q-web/commit/94550a537bcf92a4ff2f38e91e9a77906818bca5). The CW detector, HFDL input, and FreeDV RADE receiver follow the [ka9q-web development decoders](https://github.com/wa2n-code/ka9q-web/tree/2eacfbda90d323838673ed36113494eea002fe05).

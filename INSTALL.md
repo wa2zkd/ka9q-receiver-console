@@ -2,7 +2,7 @@
 
 ## Install on the receiver
 
-Run the console on the Linux host running radiod. It needs Python 3.9 or newer, systemd user services, and the [ka9q-radio](https://github.com/ka9q/ka9q-radio) `tune` executable.
+Install the console alongside an existing ka9q-web installation on the Linux host running radiod. The console needs Python 3.9 or newer, systemd user services, and the [ka9q-radio](https://github.com/ka9q/ka9q-radio) `tune` executable. For HFDL and FreeDV it reuses the [existing decoder components](#optional-decoder-engines) from ka9q-web.
 
 Run these commands as the Linux account that will run the console.
 
@@ -120,3 +120,10 @@ Restart the console and open `http://192.168.1.50:8090/` from that LAN. The cons
 ```sh
 journalctl --user -u ka9q-receiver-console.service -n 30 --no-pager
 ```
+
+## Optional decoder engines
+
+CW decoding is included in the browser and works with any receive mode. HFDL and FreeDV run on the Receiver Console host and use short-lived private radiod channels.
+
+- For **HFDL**, the console uses ka9q-web’s `KA9Q_HFDL_DECODER` path from `/etc/radio/ka9q-web-status.conf`, or the one set in the console service’s environment. If neither defines the path, the console looks for `dumphfdl` on its PATH. Set `hfdl_decoder` in the console’s `config.json` to override the executable or wrapper, or set it to `null` to disable HFDL for the console.
+- For **FreeDV**, keep the build cache from a ka9q-web installation built with FreeDV. The installer looks in `~/ka9q-web/.freedv-build` and uses the existing RADE and Opus libraries to compile the console’s helper. It needs a C compiler, Make, and libsamplerate development files to link that helper. For a different ka9q-web checkout, run `KA9Q_WEB_DIR=/path/to/ka9q-web sh ./install-user.sh`. For a separate build cache, use `FREEDV_BUILD_DIR=/path/to/.freedv-build sh ./install-user.sh`. If a package install has no build cache, use the cache from a compatible ka9q-web source build or set `freedv_decoder` to an existing Receiver Console helper.

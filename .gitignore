@@ -2,3 +2,5 @@ __pycache__/
 *.py[cod]
 /config.json
 /channel-bank*.json
+/.freedv-build/
+/freedv-receive

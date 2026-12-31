@@ -8,7 +8,10 @@
   <link rel="stylesheet" href="/console.css">
   <script src="/dsp.js" defer></script>
   <script src="/notch-spectrum.js" defer></script>
+  <script src="/signal-meter.js" defer></script>
   <script src="/pcm-recorder.js" defer></script>
+  <script src="/cw-decoder.js" defer></script>
+  <script src="/decoder-panel.js" defer></script>
   <script src="/console.js" defer></script>
 </head>
 <body>
@@ -70,7 +73,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.10</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.11</code></span>
     </footer>
   </main>
 
@@ -199,52 +202,115 @@
           <button type="button" class="recording-toggle" title="Record this channel’s raw PCM and save it as a 16-bit WAV file." disabled>Record PCM</button>
           <span class="recording-status" role="status" title="Shows whether this channel is recording or why recording has stopped."></span>
         </div>
-        <div class="more-settings">
-          <section aria-label="Passband tuning">
-            <h5 title="Set the lower and upper receive filter edges relative to the tuned frequency.">Passband (PB)</h5>
-            <figure class="rf-spectrum">
-              <figcaption title="Power around the tuned frequency. Green shows the live passband and blue previews your selected edges.">RF spectrum · offset in kHz</figcaption>
-              <canvas role="img" aria-label="Live radio spectrum and draggable passband edges. The edge fields below provide keyboard controls." title="Drag either passband edge, or click the plot to move the nearest edge."></canvas>
-              <p class="spectrum-status" role="status" title="The tuned frequency and the passband edges confirmed by the receiver."></p>
-            </figure>
-            <form class="pb-controls">
-              <label>Lower edge (Hz)<input class="pb-edge" type="number" step="1" title="Lower receive filter edge in hertz relative to the tuned frequency." required disabled></label>
-              <label>Upper edge (Hz)<input class="pb-edge" type="number" step="1" title="Upper receive filter edge in hertz relative to the tuned frequency." required disabled></label>
-              <button type="submit" class="pb-apply" title="Apply both edges to the receiver." disabled>Apply</button>
-              <button type="button" class="pb-restore" title="Restore the edges the receiver had before these changes." disabled>Restore original</button>
-            </form>
-            <p class="processor-note">Drag either edge, click the plot, or enter offsets in Hz. Press Apply to tune the receiver.</p>
-            <p class="pb-feedback" role="status" title="Why the selected passband edges could not be applied." hidden></p>
-          </section>
-          <section aria-label="Automatic gain control">
-            <h5 title="Set how the receiver automatically adjusts gain as signal levels change, or enter fixed gain in MANUAL.">AGC</h5>
-            <div class="agc-options" role="group" aria-label="AGC modes" title="Choose a preset to apply its hang time and recovery rate immediately.">
-              <button type="button" data-agc-profile="slow" aria-label="SLOW" aria-pressed="false" title="Apply SLOW with a 1.5-second hang and 6 dB/s recovery." disabled>SLOW
-                <span class="agc-timing">1.5 s · 6 dB/s</span>
-              </button>
-              <button type="button" data-agc-profile="med" aria-label="MED" aria-pressed="false" title="Apply MED with a 1.1-second hang and 20 dB/s recovery." disabled>MED
-                <span class="agc-timing">1.1 s · 20 dB/s</span>
-              </button>
-              <button type="button" data-agc-profile="fast" aria-label="FAST" aria-pressed="false" title="Apply FAST with a 0.2-second hang and 50 dB/s recovery." disabled>FAST
-                <span class="agc-timing">0.2 s · 50 dB/s</span>
-              </button>
-              <button type="button" class="agc-manual" aria-expanded="false" title="Show or hide the manual AGC controls." disabled>MANUAL</button>
+        <details class="decoder-panel">
+          <summary title="Show CW, HFDL, and FreeDV decoders for this channel.">Decoders</summary>
+          <div class="decoder-buttons" role="group" aria-label="Channel decoder">
+            <button type="button" data-decoder="cw" aria-pressed="false" title="Decode Morse tones from this channel’s audio in USB, LSB, CW-U, or CW-L.">CW</button>
+            <button type="button" data-decoder="hfdl" aria-pressed="false" title="Decode HFDL messages using a private I/Q stream.">HFDL</button>
+            <button type="button" data-decoder="freedv" aria-pressed="false" title="Decode FreeDV RADE V2 using private USB audio.">FreeDV</button>
+          </div>
+          <p class="decoder-status processor-note" role="status" title="Tuning, signal lock, and error status for the selected decoder."></p>
+          <div class="cw-options decoder-controls" hidden>
+            <label title="Center pitch for Morse detection. Leave blank to use the receiver’s CW shift in CW-U or CW-L, or 500 Hz in USB and LSB.">Pitch (Hz)
+              <input class="cw-pitch" type="number" min="80" max="2000" step="1" placeholder="500">
+            </label>
+            <label class="check" title="Track a nearby CW tone automatically. Clear this to decode at the specified pitch.">
+              <input class="cw-auto" type="checkbox" checked> Auto pitch
+            </label>
+          </div>
+          <form class="freedv-options decoder-controls" aria-label="FreeDV audio and filter" hidden>
+            <label title="Lower edge of the dedicated FreeDV USB filter, in hertz.">Low (Hz)
+              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="800" required>
+            </label>
+            <label title="Upper edge of the dedicated FreeDV USB filter, in hertz.">High (Hz)
+              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="2200" required>
+            </label>
+            <button type="submit" title="Apply these edges to the private FreeDV filter and restart decoding.">Apply edges</button>
+            <button type="button" class="freedv-listen" aria-pressed="false" title="Listen to decoded speech in this channel’s mix." disabled>Listen</button>
+            <output class="freedv-signal" title="FreeDV SNR in dB and carrier offset in hertz while the decoder is in sync."></output>
+          </form>
+          <div class="decoder-text" hidden>
+            <textarea rows="4" readonly aria-label="Decoded text" title="CW text or HFDL messages from this channel."></textarea>
+            <div class="decoder-buttons">
+              <button type="button" class="decoder-save" title="Download the decoded text as a file." disabled>Save Text</button>
+              <button type="button" class="decoder-copy" title="Copy decoded text to the clipboard." disabled>Copy</button>
+              <button type="button" class="decoder-clear" title="Clear this decoder’s displayed text." disabled>Clear</button>
             </div>
-            <p class="processor-note agc-levels" title="Presets keep the current headroom and threshold. Use MANUAL to change them." hidden></p>
-            <form class="agc-manual-fields" aria-label="Manual AGC settings" hidden>
-              <label title="Choose whether gain is adjusted automatically.">AGC
-                <select class="agc-state" title="Choose whether the receiver automatically adjusts gain."><option value="on">On</option><option value="off">Off</option></select>
+          </div>
+        </details>
+        <details class="signal-meter-panel">
+          <summary title="Show the tuned channel’s RF signal meter. It works with browser audio off.">Meter</summary>
+          <div class="signal-meter-controls">
+            <svg class="signal-meter-face" viewBox="0 0 240 124" role="img" aria-label="Analog RF signal meter" xmlns="http://www.w3.org/2000/svg">
+              <g class="signal-meter-scale"></g>
+              <line class="signal-meter-needle" x1="120" y1="108" x2="120" y2="25" hidden></line>
+              <line class="signal-meter-needle signal-meter-noise" x1="120" y1="108" x2="120" y2="36" hidden></line>
+              <circle class="signal-meter-hub" cx="120" cy="108" r="4"></circle>
+            </svg>
+            <div class="signal-meter-readout">
+              <label title="Choose how received RF power is shown. Voltage scales assume 50 ohms.">Scale
+                <select class="signal-meter-type" aria-label="Signal meter scale">
+                  <option value="s-meter">S-Meter</option>
+                  <option value="uv">µV</option>
+                  <option value="dbuv">dBµV</option>
+                  <option value="dbm" selected>dBm / 50 Ω</option>
+                  <option value="snr">SNR</option>
+                </select>
               </label>
-              <label title="Set the gain in decibels when AGC is off.">Gain (dB)<input data-agc-field="gain" type="number" min="-120" max="120" step="any" disabled></label>
-              <label title="Target receiver output level relative to digital full scale.">Headroom (dBFS)<input data-agc-field="headroom" type="number" min="-120" max="0" step="any"></label>
-              <label title="Output level relative to headroom below which AGC stops increasing gain.">Threshold (dB)<input data-agc-field="threshold" type="number" min="-120" max="0" step="any"></label>
-              <label title="Delay after a signal drops before gain starts recovering.">Hang time (s)<input data-agc-field="hang" type="number" min="0" max="60" step="any"></label>
-              <label title="How quickly gain recovers after the hang time.">Recovery rate (dB/s)<input data-agc-field="recovery" type="number" min="0" max="120" step="any"></label>
-              <button type="submit" class="agc-apply" title="Apply and save the manual AGC entries for this receiver channel." disabled>Apply manual settings</button>
-            </form>
-            <p class="processor-note agc-status" role="status" title="The saved AGC profile and its current on/off state."></p>
-            <p class="agc-feedback" role="alert" title="Why the receiver could not apply these AGC settings." hidden></p>
-          </section>
+              <output class="signal-meter-value" aria-live="off" title="Live received RF power. In SNR view, the red needle shows signal and the blue needle shows noise."></output>
+            </div>
+          </div>
+        </details>
+        <div class="more-settings">
+          <details class="passband-section">
+            <summary title="Set the lower and upper receive filter edges relative to the tuned frequency.">Passband (PB)</summary>
+            <div class="more-section-controls">
+              <figure class="rf-spectrum">
+                <figcaption title="Power around the tuned frequency. Green shows the live passband and blue previews your selected edges.">RF spectrum · offset in kHz</figcaption>
+                <canvas role="img" aria-label="Live radio spectrum and draggable passband edges. The edge fields below provide keyboard controls." title="Drag either passband edge, or click the plot to move the nearest edge."></canvas>
+                <p class="spectrum-status" role="status" title="The tuned frequency and the passband edges confirmed by the receiver."></p>
+              </figure>
+              <form class="pb-controls">
+                <label>Lower edge (Hz)<input class="pb-edge" type="number" step="1" title="Lower receive filter edge in hertz relative to the tuned frequency." required disabled></label>
+                <label>Upper edge (Hz)<input class="pb-edge" type="number" step="1" title="Upper receive filter edge in hertz relative to the tuned frequency." required disabled></label>
+                <button type="submit" class="pb-apply" title="Apply both edges to the receiver." disabled>Apply</button>
+                <button type="button" class="pb-restore" title="Restore the edges the receiver had before these changes." disabled>Restore original</button>
+              </form>
+              <p class="processor-note">Drag either edge, click the plot, or enter offsets in Hz. Press Apply to tune the receiver.</p>
+              <p class="pb-feedback" role="status" title="Why the selected passband edges could not be applied." hidden></p>
+            </div>
+          </details>
+          <details>
+            <summary title="Set how the receiver automatically adjusts gain as signal levels change, or enter fixed gain in MANUAL.">AGC</summary>
+            <div class="more-section-controls">
+              <div class="agc-options" role="group" aria-label="AGC modes" title="Choose a preset to apply its hang time and recovery rate immediately.">
+                <button type="button" data-agc-profile="slow" aria-label="SLOW" aria-pressed="false" title="Apply SLOW with a 1.5-second hang and 6 dB/s recovery." disabled>SLOW
+                  <span class="agc-timing">1.5 s · 6 dB/s</span>
+                </button>
+                <button type="button" data-agc-profile="med" aria-label="MED" aria-pressed="false" title="Apply MED with a 1.1-second hang and 20 dB/s recovery." disabled>MED
+                  <span class="agc-timing">1.1 s · 20 dB/s</span>
+                </button>
+                <button type="button" data-agc-profile="fast" aria-label="FAST" aria-pressed="false" title="Apply FAST with a 0.2-second hang and 50 dB/s recovery." disabled>FAST
+                  <span class="agc-timing">0.2 s · 50 dB/s</span>
+                </button>
+                <button type="button" class="agc-manual" aria-expanded="false" title="Show or hide the manual AGC controls." disabled>MANUAL</button>
+              </div>
+              <p class="processor-note agc-levels" title="Presets keep the current headroom and threshold. Use MANUAL to change them." hidden></p>
+              <form class="agc-manual-fields" aria-label="Manual AGC settings" hidden>
+                <label title="Choose whether gain is adjusted automatically.">AGC
+                  <select class="agc-state" title="Choose whether the receiver automatically adjusts gain."><option value="on">On</option><option value="off">Off</option></select>
+                </label>
+                <label title="Set the gain in decibels when AGC is off.">Gain (dB)<input data-agc-field="gain" type="number" min="-120" max="120" step="any" disabled></label>
+                <label title="Target receiver output level relative to digital full scale.">Headroom (dBFS)<input data-agc-field="headroom" type="number" min="-120" max="0" step="any"></label>
+                <label title="Output level relative to headroom below which AGC stops increasing gain.">Threshold (dB)<input data-agc-field="threshold" type="number" min="-120" max="0" step="any"></label>
+                <label title="Delay after a signal drops before gain starts recovering.">Hang time (s)<input data-agc-field="hang" type="number" min="0" max="60" step="any"></label>
+                <label title="How quickly gain recovers after the hang time.">Recovery rate (dB/s)<input data-agc-field="recovery" type="number" min="0" max="120" step="any"></label>
+                <button type="submit" class="agc-apply" title="Apply and save the manual AGC entries for this receiver channel." disabled>Apply manual settings</button>
+              </form>
+              <p class="processor-note agc-status" role="status" title="The saved AGC profile and its current on/off state."></p>
+              <p class="agc-feedback" role="alert" title="Why the receiver could not apply these AGC settings." hidden></p>
+            </div>
+          </details>
         </div>
       </div>
     </article>
