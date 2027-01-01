@@ -23,7 +23,7 @@ else
 fi
 
 install -d "$target/web" "$units"
-install -m 0644 console.py decoders.py groups.py spectrum.py "$target/"
+install -m 0644 console.py decoders.py groups.py spectrum.py wan_access.py "$target/"
 install -m 0644 web/index.html web/console.js web/dsp.js web/notch-spectrum.js web/pcm-recorder.js \
     web/cw-decoder.js web/decoder-panel.js web/signal-meter.js web/console.css "$target/web/"
 if [ -n "$build" ]; then

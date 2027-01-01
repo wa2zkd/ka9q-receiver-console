@@ -7,17 +7,20 @@ class PcmRecording {
     const safeMode = mode.replace(/[^a-z0-9_-]/gi, "") || "rx";
     this.filename = `${utc}_${(hz / 1000).toFixed(3)}kHz_${safeMode}_ch${channel}.wav`;
     this.rate = null;
+    this.channels = null;
     this.size = 0;
     this.chunks = [];
     this.buffer = new Uint8Array(64 * 1024);
     this.used = 0;
   }
 
-  append(rate, bytes) {
+  append(rate, bytes, channels = 1) {
     if (!bytes.length) return true;
-    // A single RIFF/WAV file has one sample rate and a 32-bit size field.
-    if ((this.rate !== null && rate !== this.rate) || 36 + this.size + bytes.length > 0xffffffff) return false;
+    // A single RIFF/WAV file has one PCM format and a 32-bit size field.
+    if ((this.rate !== null && (rate !== this.rate || channels !== this.channels)) ||
+        36 + this.size + bytes.length > 0xffffffff) return false;
     this.rate = rate;
+    this.channels = channels;
     if (this.used + bytes.length > this.buffer.length) {
       this.chunks.push(this.buffer.subarray(0, this.used));
       this.buffer = new Uint8Array(Math.max(64 * 1024, bytes.length));
@@ -39,10 +42,10 @@ class PcmRecording {
     header.set(text.encode("WAVEfmt "), 8);
     view.setUint32(16, 16, true);
     view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, 1, true); // Mono
+    view.setUint16(22, this.channels, true);
     view.setUint32(24, this.rate, true);
-    view.setUint32(28, this.rate * 2, true);
-    view.setUint16(32, 2, true);
+    view.setUint32(28, this.rate * this.channels * 2, true);
+    view.setUint16(32, this.channels * 2, true);
     view.setUint16(34, 16, true);
     header.set(text.encode("data"), 36);
     view.setUint32(40, this.size, true);

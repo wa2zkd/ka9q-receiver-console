@@ -13,12 +13,14 @@ import time
 STATUS_PORT = 5006
 COMMAND_TAG, BIN_BYTE_DATA, SPECTRUM_BASE = 1, 9, 11
 OUTPUT_SSRC, OUTPUT_SAMPRATE, RADIO_FREQUENCY = 18, 20, 33
+INPUT_SAMPRATE, FIRST_LO_FREQUENCY, FE_LOW_EDGE, FE_HIGH_EDGE = 10, 34, 100, 101
 SHIFT_FREQUENCY, LOW_EDGE, HIGH_EDGE, DEMOD_TYPE = 36, 39, 40, 48
 BASEBAND_POWER, NOISE_DENSITY = 46, 47
 AGC_ENABLE, HEADROOM, AGC_HANGTIME, AGC_RECOVERY_RATE, AGC_THRESHOLD, GAIN = 62, 63, 64, 65, 67, 68
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
 LINEAR_DEMOD, FM_DEMOD, WFM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 2, 3, 4
+IDLE_DEMOD = 5
 BIN_HZ = 25
 BIN_TOTAL = 400
 SPECTRUM_LEASE = 100  # About two seconds at the normal 20 ms radio block size.
@@ -75,7 +77,7 @@ def spectrum_bin_hz(mode):
     return {"nfm": 2 * BIN_HZ, "wfm": 1000}.get(mode, BIN_HZ)
 
 
-def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None, lifetime=None):
+def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None, lifetime=None, center_hz=None):
     packet = bytearray([1])
 
     def add(field, value):
@@ -84,6 +86,11 @@ def command(ssrc, tag, frequency=None, bin_hz=BIN_HZ, agc=None, lifetime=None):
 
     add(OUTPUT_SSRC, struct.pack("!I", ssrc))
     add(COMMAND_TAG, struct.pack("!I", tag))
+    if center_hz is not None:
+        # SSRC 0 is read-only. An idle, leased channel processes the command without producing audio.
+        add(DEMOD_TYPE, bytes([IDLE_DEMOD]))
+        add(RADIO_FREQUENCY, struct.pack("!d", 0))
+        add(FIRST_LO_FREQUENCY, struct.pack("!d", center_hz))
     if frequency is not None:
         add(DEMOD_TYPE, bytes([SPECT2_DEMOD]))
         add(RADIO_FREQUENCY, struct.pack("!d", frequency))
@@ -176,6 +183,45 @@ class RadioSpectrum:
         base = 2_000_000_000 + 4 * secrets.randbelow(50_000_000)
         for index in range(max_views):
             self.slots.put_nowait(base + index)
+
+    def frontend_status(self, center_hz=None):
+        """Read the RF front end, optionally sending one center-frequency command."""
+        address = socket.gethostbyname(self.radio)
+        if not ipaddress.IPv4Address(address).is_multicast:
+            raise RuntimeError("RF presets need an IPv4 radiod status group.")
+        group = (address, STATUS_PORT)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as status, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            status.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            status.bind(group)
+            status.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                              socket.inet_aton(address) + socket.inet_aton("0.0.0.0"))
+            sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+            if center_hz is not None:
+                ssrc = 1_900_000_000 + secrets.randbelow(50_000_000)
+                sender.sendto(command(ssrc, secrets.randbits(32), lifetime=100, center_hz=center_hz), group)
+            poll = command(0, 0)
+            deadline = time.monotonic() + (2 if center_hz is not None else RESPONSE_TIMEOUT)
+            while (remaining := deadline - time.monotonic()) > 0:
+                sender.sendto(poll, group)
+                retry = time.monotonic() + min(remaining, AUDIO_POLL_INTERVAL)
+                while (remaining := retry - time.monotonic()) > 0:
+                    status.settimeout(remaining)
+                    try:
+                        fields = status_fields(status.recv(4096))
+                    except socket.timeout:
+                        break
+                    if integer(fields, OUTPUT_SSRC) != 0:
+                        continue
+                    center = floating(fields, FIRST_LO_FREQUENCY, "!d")
+                    rate = integer(fields, INPUT_SAMPRATE)
+                    low, high = floating(fields, FE_LOW_EDGE), floating(fields, FE_HIGH_EDGE)
+                    if center is None or not rate or low is None or high is None or low >= high:
+                        continue
+                    if center_hz is None or abs(center - center_hz) <= 1500:
+                        return center, rate, low, high
+        raise RuntimeError("Radiod did not confirm the RF front end." if center_hz is None
+                           else "Radiod did not confirm the requested center frequency.")
 
     def snapshot(self, frequency, mode, audio_ssrc, linked=False, include_spectrum=True):
         try:

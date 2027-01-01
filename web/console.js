@@ -2,13 +2,17 @@
 
 const find = id => document.getElementById(id);
 const cards = [], primaryCards = [], secondaryCards = [];
+const pinnedFobos = find("pinned-fobos");
 const channels = find("channels");
 const channelRows = find("channel-rows");
+const channelSort = find("channel-sort");
 const channelWindowObserver = new ResizeObserver(sizeChannelWindow);
 const MONITOR_GROUP = "radio:MONITOR";
 const AGC_MODES = new Set(["am", "sam", "usb", "lsb", "cwu", "cwl"]);
 const SOURCE_SETTING = "ka9q-channel-bank-source";
 const CHANNEL_ROWS_SETTING = "ka9q-channel-bank-rows";
+const CHANNEL_SORT_SETTING = "ka9q-channel-bank-sort";
+const channelNames = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
 const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
@@ -23,16 +27,26 @@ const csvInput = find("channel-csv");
 const csvImport = find("import-channels");
 const csvExport = find("export-channels");
 const csvStatus = find("channel-csv-status");
+const fobosSelect = find("fobos-preset");
+const fobosApply = find("apply-fobos-preset");
+const fobosResult = find("fobos-preset-result");
+let fobosBusy = false, fobosOptions = "", fobosDraft = false;
 try {
   preferredSource = localStorage.getItem(SOURCE_SETTING) ?? MONITOR_GROUP;
   const savedRows = localStorage.getItem(CHANNEL_ROWS_SETTING);
   if ([...channelRows.options].some(option => option.value === savedRows)) channelRows.value = savedRows;
+  const savedSort = localStorage.getItem(CHANNEL_SORT_SETTING);
+  if (channelSort && [...channelSort.options].some(option => option.value === savedSort)) channelSort.value = savedSort;
   storage = JSON.parse(localStorage.getItem("ka9q-channel-bank") || "{}") || {};
 } catch {}
 const channelSettings = Array.isArray(storage.channels) ? storage.channels : [];
 const secondarySettings = Array.isArray(storage.secondaryChannels) ? storage.secondaryChannels : [];
 const receiverStatus = card => card.secondary ? bank.secondary : bank;
 const tuningMHz = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6, useGrouping: false});
+function fobosBandAvailable() {
+  const frontend = bank?.secondary?.fobosFrontend;
+  return !frontend?.bands || frontend.connected;
+}
 
 const portraitPhone = matchMedia("(orientation: portrait) and (max-width: 600px)");
 portraitPhone.addEventListener("change", event => {
@@ -123,9 +137,14 @@ function spectrumTarget(card, forPassband = false) {
   if (demo) return {message: "Live spectrum is unavailable in demo mode."};
   if (!radioReady) return {message: "Waiting for the receiver console."};
   if (!radio?.active || card.busy || radio.mode !== mode ||
-      (card.dirty && Math.round(Number(el.querySelector(".frequency").value) * 1000) !== radio.hz))
+      (card.dirty && enteredFrequencyHz(card) !== radio.hz))
     return {message: "Tune the selected frequency and mode to see the live spectrum."};
   return radioSpectrumTarget(card);
+}
+
+function enteredFrequencyHz(card) {
+  const {value} = card.el.querySelector(".frequency");
+  return value === "" ? null : Math.round(Number(value) * card.frequencyUnitHz);
 }
 
 function canAdjustPassband(radio) {
@@ -199,7 +218,7 @@ function finishRecording(card, download = false) {
   link.href = url;
   link.download = recording.filename;
   link.textContent = recording.filename;
-  link.title = `Download channel ${card.id} as 16-bit mono PCM at ${recording.rate / 1000} kHz.`;
+  link.title = `Download channel ${card.id} as 16-bit ${recording.channels === 2 ? "stereo" : "mono"} PCM at ${recording.rate / 1000} kHz.`;
   const downloads = find("recording-downloads");
   link.addEventListener("click", () => {
     // Let the browser start its download before removing the link and releasing the file.
@@ -331,8 +350,16 @@ function clearNotchBand(card) {
 }
 
 function processingUI(card) {
-  const selectedMode = card.el.querySelector(".mode").value;
+  const modeControl = card.el.querySelector(".mode");
+  const selectedMode = modeControl.value;
   const mode = card.radio?.active ? card.radio.mode : selectedMode;
+  const receivingStereo = player && card.dsp && card.audioChannels === 2;
+  const stereo = receivingStereo && selectedMode === "wfm" && mode === "wfm" &&
+    card.radio?.active && card.radio.stereo && radioReady && !card.busy && !(card.secondary && fobosBusy) &&
+    (!card.dirty || enteredFrequencyHz(card) === card.radio.hz);
+  modeControl.toggleAttribute("data-stereo", Boolean(stereo));
+  modeControl.title = stereo ? "WFM stereo detected by radiod." :
+    selectedMode === "wfm" ? "While listening, WFM lights cyan when radiod detects stereo." : "";
   const voice = VOICE_MODES.has(mode), notch = NOTCH_MODES.has(selectedMode), fm = FM_MODES.has(mode);
   const {el, mix, dsp, nbButton, notchButton, repairCount} = card;
   card.sqEnabled.disabled = !voice && !fm;
@@ -399,7 +426,7 @@ function processingUI(card) {
 
 function applyMix() {
   const hasSolo = cards.some(card => card.radio?.active && card.mix.solo);
-  find("clear-solo").disabled = !cards.some(card => card.mix.solo);
+  find("clear-solo").disabled = !cards.some(card => !card.el.hidden && card.mix.solo);
   const master = Number(find("master-volume").value);
   find("master-label").textContent = `${master}%`;
   const now = player?.context.currentTime;
@@ -417,6 +444,13 @@ function applyMix() {
 }
 
 function syncName(card) {
+  if (card.bandSelect) {
+    const {selected} = receiverStatus(card).fobosFrontend;
+    if (!fobosBusy) card.bandSelect.value = selected ?? "";
+    card.bandSelect.disabled = !radioReady || fobosBusy || card.busy;
+    card.name = selected ?? "";
+    return;
+  }
   const source = card.radio.source ?? "";
   if (card.nameSource !== source) {
     card.nameSource = source;
@@ -426,8 +460,8 @@ function syncName(card) {
   const names = receiverStatus(card)?.names;
   card.nameInput.readOnly = card.radio.locked || !radioReady || !names || Boolean(card.namePending);
   card.nameInput.title = card.radio.locked ? "Channel names in this group are read-only." : card.nameTitle;
-  const saved = names?.[source]?.[card.id] ?? "";
-  if (!card.nameDirty && card.nameInput.value !== saved) card.nameInput.value = saved;
+  card.name = names?.[source]?.[card.id] ?? "";
+  if (!card.nameDirty && card.nameInput.value !== card.name) card.nameInput.value = card.name;
 }
 
 async function saveName(card) {
@@ -456,6 +490,7 @@ async function saveName(card) {
   } finally {
     card.namePending = false;
     syncName(card);
+    orderChannelRows();
   }
 }
 
@@ -465,8 +500,14 @@ function syncCard(card, data) {
   card.radio = data;
   syncName(card);
   const el = card.el;
+  const frequency = el.querySelector(".frequency");
+  const limits = receiverStatus(card).frequencyLimitsHz;
+  if (limits) {
+    frequency.min = limits[0] / card.frequencyUnitHz;
+    frequency.max = limits[1] / card.frequencyUnitHz;
+  }
   if (!card.dirty && (changed || card.refreshInputs)) {
-    el.querySelector(".frequency").value = data.hz == null ? "" : data.hz / 1000;
+    frequency.value = data.hz == null ? "" : data.hz / card.frequencyUnitHz;
     const mode = el.querySelector(".mode");
     if (data.mode && ![...mode.options].some(option => option.value === data.mode)) {
       mode.querySelector("[data-group-mode]")?.remove();
@@ -487,19 +528,20 @@ function syncCard(card, data) {
     data.saved ? "Saved" : data.source ? (data.active ? "Linked" : "Empty") : data.active ? "Tuned" : "Standby";
   el.querySelector(".rf-snr").textContent = stale || data.snr == null ? "— dB SNR" :
     data.snr <= -99 ? "Below noise" : `${data.snr.toFixed(1)} dB SNR`;
-  el.querySelector(".frequency").readOnly = readOnly || card.busy;
-  el.querySelector(".mode").disabled = readOnly || card.busy;
+  const tuningBusy = card.busy || (card.secondary && fobosBusy);
+  frequency.readOnly = readOnly || tuningBusy;
+  el.querySelector(".mode").disabled = readOnly || tuningBusy;
   const tune = el.querySelector(".tune"), release = el.querySelector(".release");
   el.classList.toggle("is-linked", readOnly);
   tune.hidden = release.hidden = readOnly;
   tune.textContent = data.editable ? "Tune & save" : "Tune";
   tune.title = data.editable ? "Apply this frequency and mode and save them in MONITOR." :
     "Apply the frequency and mode to this tuner.";
-  tune.disabled = readOnly || card.busy || !radioReady;
+  tune.disabled = readOnly || tuningBusy || !radioReady || !limits;
   release.textContent = data.editable ? "Default" : "Release";
   release.title = data.editable ? "Clear the saved override and restore the receiver’s configured frequency and mode." :
     "Stop listening on this manual tuner and let its radio lease expire.";
-  release.disabled = readOnly || card.busy || !radioReady || (data.editable ? !data.saved : !data.active);
+  release.disabled = readOnly || tuningBusy || !radioReady || (data.editable ? !data.saved : !data.active);
   if (changed) {
     finishRecording(card);
     card.decoder.resetCw();
@@ -521,7 +563,7 @@ function syncCard(card, data) {
 
 async function command(card, action, settings) {
   const source = card.radio?.source;
-  if ((source && !card.radio.editable) || card.busy || !radioReady) return;
+  if ((source && !card.radio.editable) || card.busy || !radioReady || (card.secondary && fobosBusy)) return;
   const view = card.radio.source;
   const changingPassband = action === "passband";
   const changingAgc = action === "agc";
@@ -539,6 +581,7 @@ async function command(card, action, settings) {
   try {
     const request = {action, frequency: card.el.querySelector(".frequency").value,
       mode: card.el.querySelector(".mode").value};
+    if (card.bandSelect && request.frequency !== "") request.frequency = String(enteredFrequencyHz(card) / 1000);
     if (changingPassband) {
       if (settings === undefined) request.wide = !bothSidebands(card.radio);
       else request.edges = settings;
@@ -589,16 +632,20 @@ function createCard(id, secondary) {
   const el = template.content.firstElementChild.cloneNode(true);
   const number = String(id).padStart(2, "0");
   const radioBank = secondary ? bank.secondary : bank;
-  const label = bank.secondary ? radioBank.receiverName : "Channel";
+  const bands = radioBank.fobosFrontend?.bands;
+  const label = bands ? "Fubos" : (bank.secondary ? radioBank.receiverName : "Channel");
   el.querySelector(".channel-label").textContent = label;
-  el.querySelector(".channel-number").textContent = number;
-  el.querySelector(".more-title").textContent = `${label} ${number} settings`;
+  const channelNumber = el.querySelector(".channel-number");
+  if (bands) {
+    channelNumber.remove();
+    el.querySelector(".channel-identity h3").title = "The single Fobos tuner.";
+  } else {
+    channelNumber.textContent = number;
+  }
+  el.querySelector(".more-title").textContent = `${bands ? label : `${label} ${number}`} settings`;
   const settings = secondary ? secondarySettings : channelSettings;
   const mix = {...defaults, ...settings[id - 1], solo: false, monitor: false};
   const frequency = el.querySelector(".frequency");
-  const limits = radioBank.frequencyLimitsHz ?? [100000, 30000000];
-  frequency.min = limits[0] / 1000;
-  frequency.max = limits[1] / 1000;
   if (secondary) frequency.placeholder = "";
   const mode = el.querySelector(".mode");
   for (const option of [...mode.options]) {
@@ -607,6 +654,7 @@ function createCard(id, secondary) {
   const nameInput = el.querySelector(".channel-name");
   const api = secondary ? "/secondary/api" : "/api";
   const card = {id, api, secondary, mix, el, nameInput, nameTitle: nameInput.title, nameError: el.querySelector(".channel-name-error"),
+    frequencyUnitHz: bands ? 1e6 : 1000,
     nodes: new Set(), level: 0, dirty: false, busy: false, meter: el.querySelector(".meter i"),
     recordingButton: el.querySelector(".recording-toggle"), recordingStatus: el.querySelector(".recording-status"),
     sqButton: el.querySelector("[data-settings=sq]"), nbButton: el.querySelector("[data-settings=nb]"),
@@ -614,6 +662,20 @@ function createCard(id, secondary) {
     sqEnabled: el.querySelector("[data-pref=sq]"), nbEnabled: el.querySelector("[data-pref=nb]"),
     notchEnabled: el.querySelector("[data-pref=notch]"),
     nbPanel: el.querySelector("[data-processor=nb]"), repairCount: el.querySelector(".repair-count")};
+  if (bands) {
+    const frequencyLabel = frequency.closest("label");
+    frequencyLabel.title = "Receive frequency in megahertz, with up to six decimal places.";
+    frequencyLabel.querySelector("span").textContent = "MHz";
+    frequency.step = "0.000001";
+    const select = el.querySelector(".fobos-band");
+    select.add(new Option("Band", ""));
+    select.options[0].disabled = true;
+    for (const name of Object.keys(bands)) select.add(new Option(name, name));
+    nameInput.hidden = true;
+    select.hidden = false;
+    select.addEventListener("change", () => void applyFobosPreset(select.value, card));
+    card.bandSelect = select;
+  }
   card.decoder = new ChannelDecoderPanel(el.querySelector(".decoder-panel"), id, () => ({
     ...card.radio, source: card.radio?.source || "", ready: radioReady, demo, audio: Boolean(player),
     available: receiverStatus(card)?.decoders, shift: card.pbSpectrum?.frame?.passband?.shiftHz,
@@ -730,15 +792,17 @@ function createCard(id, secondary) {
 }
 
 function sizeChannelWindow() {
-  const last = cards[Math.min(cards.length, Number(channelRows.value)) - 1];
+  const rows = [...channels.children].filter(row => !row.hidden);
+  const last = rows[Math.min(rows.length, Number(channelRows.value)) - 1];
   if (!last) return;
-  const height = last.el.getBoundingClientRect().bottom - cards[0].el.getBoundingClientRect().top;
+  const height = last.getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
   channels.style.setProperty("--channel-window-height", `${Math.ceil(height)}px`);
 }
 
 function observeChannelWindow() {
   channelWindowObserver.disconnect();
-  for (const card of cards.slice(0, Number(channelRows.value))) channelWindowObserver.observe(card.el);
+  const visible = [...channels.children].filter(row => !row.hidden);
+  for (const row of visible.slice(0, Number(channelRows.value))) channelWindowObserver.observe(row);
   sizeChannelWindow();
 }
 
@@ -763,44 +827,73 @@ function arrangeCards() {
     if (primaryCards[index]) cards.push(primaryCards[index]);
     if (secondaryCards[index]) cards.push(secondaryCards[index]);
   }
-  for (let index = 0; index < cards.length; index++) {
-    const current = channels.children[index];
-    if (current !== cards[index].el) channels.insertBefore(cards[index].el, current || null);
-  }
-  observeChannelWindow();
 }
 
-function schedule(card, rate, bytes, stream) {
+function orderChannelRows(resized = false) {
+  const sort = channelSort?.value;
+  const ordered = cards.filter(card => !card.bandSelect);
+  if (sort === "name" || sort === "tuned") ordered.sort((first, second) => {
+    if (sort === "tuned") {
+      const tuned = Number(Boolean(second.radio?.active)) - Number(Boolean(first.radio?.active));
+      if (tuned) return tuned;
+    }
+    return Number(!first.name) - Number(!second.name) || channelNames.compare(first.name ?? "", second.name ?? "");
+  });
+  // Reorder around the row with an open popover or focus so its controls stay open.
+  const fixedRow = channels.querySelector(".processor-settings:popover-open")?.closest(".channel") ??
+    document.activeElement?.closest(".channel");
+  let next = null;
+  let changed = resized;
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const row = ordered[i].el;
+    if (row !== fixedRow && (row.parentElement !== channels || row.nextElementSibling !== next)) {
+      channels.insertBefore(row, next);
+      changed = true;
+    }
+    next = row;
+  }
+  if (changed) observeChannelWindow();
+}
+
+function schedule(card, rate, audioChannels, bytes, stream) {
   if (!card.radio?.active) return;
-  if (card.recording && !card.recording.append(rate, bytes)) {
+  if (card.recording && !card.recording.append(rate, bytes, audioChannels)) {
     finishRecording(card);
     processingUI(card);
   }
-  if (card.rate !== rate || !card.dsp) {
+  if (card.rate !== rate || card.audioChannels !== audioChannels || !card.dsp) {
     for (const node of card.nodes) node.stop();
     card.nodes.clear();
     card.rate = rate;
+    card.audioChannels = audioChannels;
     card.dsp = new ChannelDSP(rate);
     card.buffer = new Float32Array(rate / 10);
+    card.rightBuffer = audioChannels === 2 ? new Float32Array(rate / 10) : null;
     card.used = 0;
     card.next = 0;
   }
   const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let offset = 0; offset < bytes.length; offset += 2) {
-    card.buffer[card.used++] = source.getInt16(offset, true) / 32768;
-    if (card.used < card.buffer.length) continue;
+  const {buffer: left, rightBuffer: right} = card;
+  for (let offset = 0; offset < bytes.length; offset += audioChannels * 2) {
+    left[card.used] = source.getInt16(offset, true) / 32768;
+    if (right) right[card.used] = source.getInt16(offset + 2, true) / 32768;
+    if (++card.used < left.length) continue;
     card.used = 0;
-    card.decoder.feedCw(rate, card.buffer);
+    card.decoder.feedCw(rate, left);
     const context = player.context;
     const now = context.currentTime;
     if (card.next < now + 0.01) card.next = now + 0.16;
     if (card.next > now + 0.65) continue;
     let peak = 0;
-    for (const sample of card.buffer) peak = Math.max(Math.abs(sample), peak);
+    for (let i = 0; i < left.length; i++) {
+      peak = Math.max(peak, Math.abs(left[i]));
+      if (right) peak = Math.max(peak, Math.abs(right[i]));
+    }
     card.level = clip(1 + 20 * Math.log10(Math.max(0.00001, peak)) / 55);
-    card.dsp.process(card.buffer, card.mix, card.radio, currentNotchBand(card));
-    const audio = context.createBuffer(1, card.buffer.length, rate);
-    audio.copyToChannel(card.buffer, 0);
+    card.dsp.process(left, card.mix, card.radio, currentNotchBand(card), right);
+    const audio = context.createBuffer(audioChannels, left.length, rate);
+    audio.copyToChannel(left, 0);
+    if (right) audio.copyToChannel(right, 1);
     const node = context.createBufferSource();
     node.buffer = audio;
     node.connect(card.gain);
@@ -850,11 +943,11 @@ async function startAudio() {
   master.connect(limiter).connect(context.destination);
   const streams = [{
     name: bank.receiverName || bank.radio, cards: primaryCards,
-    url: group ? `/api/audio?group=${encodeURIComponent(group.id)}&layout=full` : "/api/audio",
+    url: group ? `/api/audio?group=${encodeURIComponent(group.id)}&layout=full` : "/api/audio?format=2",
     slotBytes: group ? 4 : 1,
   }];
   if (secondaryCards.length) streams.push({
-    name: bank.secondary.receiverName, cards: secondaryCards, url: "/secondary/api/audio", slotBytes: 1,
+    name: bank.secondary.receiverName, cards: secondaryCards, url: "/secondary/api/audio?format=2", slotBytes: 1,
   });
   const current = {context, master, streams, abort: new AbortController()};
   player = current;
@@ -876,15 +969,16 @@ async function startAudio() {
 }
 
 function audioStatus(current) {
-  const live = current.streams.filter(stream => stream.heard && !stream.error);
-  const pending = current.streams.filter(stream => !stream.heard && !stream.error);
-  const errors = current.streams.filter(stream => stream.error).map(stream => `${stream.name}: ${stream.error}`);
-  if (errors.length === current.streams.length) {
+  const streams = current.streams.filter(stream => stream.cards !== secondaryCards || fobosBandAvailable());
+  const live = streams.filter(stream => stream.heard && !stream.error);
+  const pending = streams.filter(stream => !stream.heard && !stream.error);
+  const errors = streams.filter(stream => stream.error).map(stream => `${stream.name}: ${stream.error}`);
+  if (errors.length === streams.length) {
     stopAudio(errors.join(" · "));
     return;
   }
   const status = live.length ?
-    (current.streams.length === 1 ? "Live audio · all tuned channels" : `Live audio · ${live.map(stream => stream.name).join(" + ")}`) :
+    (streams.length === 1 ? "Live audio · all tuned channels" : `Live audio · ${live.map(stream => stream.name).join(" + ")}`) :
     "Waiting for tuned channel audio…";
   const waiting = live.length && pending.length ? [`Waiting for ${pending.map(stream => stream.name).join(" + ")}`] : [];
   find("audio-status").textContent = [status, ...waiting, ...errors].join(" · ");
@@ -892,13 +986,14 @@ function audioStatus(current) {
 
 async function readAudio(current, stream) {
   const {url, slotBytes, cards} = stream;
-  const headerSize = slotBytes + 4;
   try {
     const response = await fetch(url, {cache: "no-store", signal: current.abort.signal});
     if (!response.ok || !response.body) {
       const body = await response.json().catch(() => ({}));
       throw new Error(body.error || "Could not connect to the audio stream.");
     }
+    const stereo = response.headers.get("X-KA9Q-PCM-Format") === "2";
+    const headerSize = slotBytes + (stereo ? 5 : 4);
     const reader = response.body.getReader();
     let pending = new Uint8Array(0);
     while (player === current) {
@@ -912,11 +1007,13 @@ async function readAudio(current, stream) {
       while (i + headerSize <= bytes.length) {
         const channel = slotBytes === 4 ? view.getUint32(i) : bytes[i];
         const rate = view.getUint16(i + slotBytes), length = view.getUint16(i + slotBytes + 2);
-        if (channel > cards.length || length > 4096 || length % 2) throw new Error("Unexpected audio packet.");
+        const audioChannels = stereo && channel ? bytes[i + slotBytes + 4] : 1;
+        if (channel > cards.length || (audioChannels !== 1 && audioChannels !== 2) ||
+            length > 4096 * audioChannels || length % (2 * audioChannels)) throw new Error("Unexpected audio packet.");
         const firstSample = i + headerSize, end = firstSample + length;
         if (end > bytes.length) break;
         if (channel && (rate === 12000 || rate === 24000 || rate === 48000))
-          schedule(cards[channel - 1], rate, bytes.subarray(firstSample, end), stream);
+          schedule(cards[channel - 1], rate, audioChannels, bytes.subarray(firstSample, end), stream);
         i = end;
       }
       pending = bytes.slice(i);
@@ -935,9 +1032,18 @@ function renderBank() {
   const primaryChanged = resizeBank(primaryCards, group ? group.streams.length : bank.channels.length);
   const secondaryChanged = resizeBank(secondaryCards, bank.secondary?.channels.length ?? 0, true);
   if (primaryChanged || secondaryChanged) arrangeCards();
+  const secondaryVisible = fobosBandAvailable();
+  const pinned = secondaryCards.find(card => card.bandSelect);
+  if (pinned && pinned.el.parentElement !== pinnedFobos) pinnedFobos.append(pinned.el);
+  pinnedFobos.hidden = !pinned || !secondaryVisible;
+  let visibilityChanged = false;
   for (const row of bank.secondary?.channels ?? []) {
     const card = secondaryCards[row.id - 1];
-    if (!card.busy) syncCard(card, row);
+    if (card.el.hidden === secondaryVisible) {
+      card.el.hidden = !secondaryVisible;
+      visibilityChanged = true;
+    }
+    if (!card.busy) syncCard(card, secondaryVisible ? row : {...row, active: false});
   }
   let count;
   if (!group) {
@@ -962,12 +1068,18 @@ function renderBank() {
         locked: Boolean(group.readOnly), saved});
     }
   }
-  if (bank.secondary) {
+  if (bank.secondary && secondaryVisible) {
     const secondTuned = bank.secondary.channels.filter(row => row.active).length;
     count = `${bank.receiverName} ${count} · ${bank.secondary.receiverName} ${secondTuned} / ${secondaryCards.length} tuned`;
   }
   find("channel-count").textContent = count;
+  orderChannelRows(primaryChanged || secondaryChanged || visibilityChanged);
   applyMix();
+  if (player && visibilityChanged) {
+    const stream = player.streams.find(item => item.cards === secondaryCards);
+    if (stream) stream.heard = false;
+    audioStatus(player);
+  }
 }
 
 function syncCsvControls() {
@@ -979,6 +1091,80 @@ function syncCsvControls() {
   csvImport.title = !supported ? "Choose Manual tuners or an editable MONITOR source to import channels." :
     group?.readOnly ? "MONITOR is listen-only at this address." :
       "Update the channel slots listed in a CSV file and keep the other slots.";
+}
+
+function syncFobosControls() {
+  const frontend = bank?.secondary?.fobosFrontend;
+  find("fobos-preset-control").hidden = fobosApply.hidden = !frontend || Boolean(frontend.bands);
+  const status = find("fobos-rf-status");
+  status.hidden = !frontend || !fobosBandAvailable();
+  if (status.hidden) {
+    fobosResult.hidden = true;
+    return;
+  }
+  const options = JSON.stringify(frontend.presets);
+  if (options !== fobosOptions) {
+    fobosOptions = options;
+    fobosDraft = false;
+    fobosSelect.replaceChildren(new Option("Choose preset", ""));
+    for (const [name, center] of Object.entries(frontend.presets)) {
+      fobosSelect.add(new Option(`${name} · ${tuningMHz.format(center / 1e6)} MHz`, name));
+    }
+    fobosSelect.options[0].disabled = true;
+  }
+  if (!fobosDraft) fobosSelect.value = frontend.selected ?? "";
+  fobosSelect.disabled = !radioReady || fobosBusy;
+  fobosApply.disabled = fobosSelect.disabled || !fobosSelect.value;
+  const text = frontend.centerHz === null ? "Waiting for Fobos RF status" :
+    `Fobos center ${tuningMHz.format(frontend.centerHz / 1e6)} MHz · ${tuningMHz.format(frontend.sampleRate / 1e6)} MS/s`;
+  if (status.textContent !== text) status.textContent = text;
+}
+
+fobosSelect.addEventListener("change", () => {
+  fobosDraft = true;
+  fobosResult.hidden = true;
+  syncFobosControls();
+});
+
+fobosApply.addEventListener("click", () => {
+  if (!fobosApply.disabled) void applyFobosPreset(fobosSelect.value);
+});
+
+async function applyFobosPreset(preset, card) {
+  if (!preset || fobosBusy || !radioReady || card?.busy) return;
+  fobosBusy = true;
+  fobosResult.textContent = "Checking the Fobos center frequency…";
+  fobosResult.hidden = false;
+  syncFobosControls();
+  renderBank();
+  try {
+    const response = await fetch("/secondary/api/fobos-preset", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({preset}),
+      signal: AbortSignal.timeout(10000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    bank.secondary = result;
+    fobosDraft = false;
+    fobosResult.textContent = `${preset} applied. Fobos confirmed 20 MS/s.`;
+    if (card && !result.channels[0].active) {
+      const frequency = card.el.querySelector(".frequency");
+      const hz = enteredFrequencyHz(card);
+      const [low, high] = result.frequencyLimitsHz;
+      if (hz === null || hz < low || hz > high) {
+        frequency.value = "";
+        card.el.querySelector(".mode").value = result.fobosFrontend.bands[preset];
+        card.dirty = true;
+      }
+    }
+    renderTuningRanges();
+  } catch (error) {
+    fobosResult.textContent = error.message || "The Fobos preset could not be confirmed.";
+  } finally {
+    fobosBusy = false;
+    syncFobosControls();
+    renderBank();
+  }
 }
 
 async function transferChannelsCsv(file) {
@@ -1066,6 +1252,17 @@ function updateSources() {
       "Manual tuning changes the shared receiver. Release stops receiving on that slot.";
 }
 
+function renderTuningRanges() {
+  const label = find("tuning-ranges");
+  const ranges = [bank, bank.secondary].filter(radio => radio?.frequencyLimitsHz).map(radio => {
+    const [low, high] = radio.frequencyLimitsHz.map(hz => tuningMHz.format(hz / 1e6));
+    return `${radio.receiverName || radio.radio} ${low}–${high} MHz`;
+  });
+  const text = ranges.length ? `Tuning ranges · ${ranges.join(" · ")}` : "";
+  if (label.textContent !== text) label.textContent = text;
+  label.hidden = !ranges.length;
+}
+
 async function refresh() {
   try {
     const response = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
@@ -1076,26 +1273,20 @@ async function refresh() {
     demo = data.demo;
     document.body.classList.add("connected");
     find("connection").textContent = data.demo ? "Preview · no radio audio" :
-      [data.radio, data.secondary?.radio, data.lanMonitor ? "LAN tuning" : ""].filter(Boolean).join(" · ");
+      [data.radio, fobosBandAvailable() ? data.secondary?.radio : null,
+        data.lanMonitor ? "MONITOR tuning" : ""].filter(Boolean).join(" · ");
     find("receiver-status").title = data.demo ? "The preview has no live radio audio." :
-      data.lanMonitor ? "Use this LAN address to tune and save MONITOR channels." : "Connected receiver.";
+      data.lanMonitor ? "This address can tune and save MONITOR channels." : "Connected receiver.";
     find("speaker").disabled = demo;
-    const rangeLabel = find("tuning-ranges");
-    if (rangeLabel) {
-      const ranges = [data, data.secondary].filter(radio => radio?.frequencyLimitsHz).map(radio => {
-        const [low, high] = radio.frequencyLimitsHz.map(hz => tuningMHz.format(hz / 1e6));
-        return `${radio.receiverName || radio.radio} ${low}–${high} MHz`;
-      });
-      const rangeText = ranges.length ? `Tuning ranges · ${ranges.join(" · ")}` : "";
-      if (rangeLabel.textContent !== rangeText) rangeLabel.textContent = rangeText;
-      rangeLabel.hidden = !ranges.length;
-    }
+    renderTuningRanges();
+    syncFobosControls();
     updateSources();
     renderBank();
     for (const card of cards) void refreshNotchBand(card);
   } catch {
     radioReady = false;
     syncCsvControls();
+    syncFobosControls();
     document.body.classList.remove("connected");
     find("connection").textContent = "Console disconnected";
     find("receiver-status").title = "Waiting to reconnect to the receiver console.";
@@ -1115,6 +1306,11 @@ find("group-source").addEventListener("change", event => {
 channelRows.addEventListener("change", () => {
   try { localStorage.setItem(CHANNEL_ROWS_SETTING, channelRows.value); } catch {}
   observeChannelWindow();
+});
+channelSort?.addEventListener("change", () => {
+  try { localStorage.setItem(CHANNEL_SORT_SETTING, channelSort.value); } catch {}
+  orderChannelRows();
+  channels.scrollTop = 0;
 });
 csvExport.addEventListener("click", () => void transferChannelsCsv());
 csvImport.addEventListener("click", () => csvInput.click());

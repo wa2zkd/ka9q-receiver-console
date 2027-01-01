@@ -236,7 +236,7 @@ class ChannelDSP {
     this.repaired = 0;
   }
 
-  process(samples, prefs, radio, band = null) {
+  process(samples, prefs, radio, band = null, right = null) {
     const voice = VOICE_MODES.has(radio.mode);
     const notchCenter = channelNotchCenter(prefs, radio, band, this.rate);
     const notchWidth = Math.max(5, Math.min(500, prefs.notchWidth));
@@ -277,6 +277,7 @@ class ChannelDSP {
     for (let i = 0; i < samples.length; i++) {
       this.fmGain = open ? Math.min(1, this.fmGain + step) : Math.max(0, this.fmGain - step);
       samples[i] *= this.fmGain;
+      if (right) right[i] *= this.fmGain;
     }
     this.status = !prefs.sq ? "SQ off" : prefs.monitor ? "Monitor" :
       !fresh ? "Waiting for SNR" : this.fmOpen ? "Open" : "Muted";

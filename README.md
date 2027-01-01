@@ -8,7 +8,7 @@ Open `http://localhost:8089` on the receiver or use its LAN address after enabli
 
 On a phone, turn the screen sideways to open the console. Where the browser supports orientation locking, **Open in landscape** switches to fullscreen landscape.
 
-Choose a named **Source** to see and listen to every channel in that radiod group. Use **Rows** to choose how many channels the scrollable list shows at once. The browser remembers the setting and starts at four rows. Short screens may fit fewer rows, and the other channels remain reachable by scrolling. The console opens **MONITOR** by default when available.
+Choose a named **Source** to see and listen to every channel in that radiod group. Use **Rows** to choose how many channels the scrollable list shows at once. The browser remembers the setting and starts at four rows. Short screens may fit fewer rows, and the other channels remain reachable by scrolling. The console opens **MONITOR** by default when available. Use **Sort** to show channels in slot order, alphabetically by name, or with tuned channels first and names alphabetized within each group. The browser remembers the sort setting.
 
 In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. The console saves the change by channel number on the receiver and retunes it automatically after a restart. A saved channel uses its own receive stream in the console. Press **Default** to return that channel to its configured radiod frequency and mode. To tune freely while listening to another named group, choose **Manual tuners**.
 
@@ -28,9 +28,9 @@ In **AGC**, the **SLOW**, **MED**, and **FAST** buttons show their hang time and
 
 AGC settings are shared and saved per slot. Manual tuners reapply them on **Tune**, including after a console restart. Saved MONITOR channels restore them automatically after a restart. **Default** clears a MONITOR slot’s saved tuning and AGC settings.
 
-Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24, or 48 kHz. NFM supports 24 or 48 kHz. **Mode default** follows the receive mode, using 24 kHz for NFM and 12 kHz for the other modes. The selection is saved per manual or editable MONITOR slot. Changes apply immediately on a live channel and on the next **Tune** for a standby tuner. Switching to NFM clears a 12 kHz selection. **Default** clears the saved MONITOR sample rate along with the tuning.
+Use **More → Sample rate** to set a channel’s radiod audio output to 12, 24, or 48 kHz. **Mode default** uses 24 kHz for NFM, 48 kHz for WFM, and 12 kHz for the other modes. The selection is saved per manual or editable MONITOR slot. Changes apply immediately on a live channel and on the next **Tune** for a standby tuner. Switching to NFM clears a 12 kHz selection. **Default** clears the saved MONITOR sample rate along with the tuning.
 
-After **Start audio**, choose **More → Record PCM** on an active channel, including a listen-only channel. Choose **Stop & save WAV** to download a 16-bit mono PCM file at the received sample rate. The recording takes the console’s incoming samples before browser squelch, blanking, notch, mute, pan, or volume. If the tuning, source, sample rate, or audio connection changes, save the finished file under **Recordings ready to save** before leaving the page.
+After **Start audio**, choose **More → Record PCM** on an active channel, including a listen-only channel. Choose **Stop & save WAV** to download a 16-bit PCM file at the received sample rate. Manual broadcast WFM records both audio channels. If radiod falls back to mono, the same signal is recorded on both sides. The recording takes the console’s incoming samples before browser squelch, blanking, notch, mute, pan, or volume. If the tuning, source, sample rate, or audio connection changes, save the finished file under **Recordings ready to save** before leaving the page.
 
 Open **More → Meter** for the ka9q-web analog RF dial. It shows the selected channel’s received power with browser audio on or off. Choose dBm, S-units, µV, dBµV, or SNR. The SNR dial shows signal in red and noise in blue. The scale is saved in the browser for that channel. An RF reading requires radiod status for the tuned channel.
 
@@ -49,6 +49,8 @@ In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 
 ### Listen to two radios
 
 With a [second radiod configured](INSTALL.md#add-a-second-receiver) for a receiver such as a Fobos, the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. The Source toolbar shows the configured tuning range for each radio. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
+
+The [single Fobos band tuner](INSTALL.md#one-fobos-band-tuner-at-20-mss) sits above the scrolling list when the receiver is connected. Its **Band** dropdown covers FM broadcast, NOAA Weather Radio, VHF airband, and the U.S. amateur bands from 6 m through 23 cm. Choose a band and enter the frequency in MHz. While listening to broadcast WFM, the mode control lights cyan when radiod detects stereo.
 
 ### Import and export channels
 

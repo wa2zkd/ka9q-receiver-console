@@ -16,10 +16,11 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, nullcontext, suppress
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 from decoders import DecoderStream, FREEDV_EDGES, decoder_available, decoder_programs, freedv_edges
 from groups import read_groups
 from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
+from wan_access import CHALLENGE, load_wan_access, load_wan_proxy
 
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
@@ -35,6 +37,30 @@ SAMPLE_RATES = (12000, 24000, 48000)
 DEFAULT_MODES = tuple(mode for mode in MODES if mode != "wfm")
 AGC_MODES = set(DEFAULT_MODES) - {"nfm"}
 HF_LIMITS = (100_000, 30_000_000)
+FOBOS_INPUT_RATE = 20_000_000
+FOBOS_HALF_WINDOW = 8_000_000
+FOBOS_FILTER_MARGIN = 250_000
+FOBOS_STATUS_MAX_AGE = 6
+# Center, band edges (MHz), and suggested mode for the single Fobos tuner.
+FOBOS_BANDS = {
+    "FM 88–104": (96, 88, 104, "wfm"),
+    "FM 92–108": (100, 92, 108, "wfm"),
+    "NWS 162.400–162.550": (162.35, 162.400, 162.550, "nfm"),
+    "Air 118–134": (126, 118, 134, "am"),
+    "Air 122–136.975": (130, 122, 136.975, "am"),
+    "6 m 50–54": (52, 50, 54, "nfm"),
+    "2 m 144–148": (146, 144, 148, "nfm"),
+    "1.25 m 219–220": (219.5, 219, 220, "nfm"),
+    "1.25 m 222–225": (223.5, 222, 225, "nfm"),
+    "70 cm 420–435": (427.5, 420, 435, "nfm"),
+    "70 cm 435–450": (442.5, 435, 450, "nfm"),
+    "33 cm 902–915": (908.5, 902, 915, "nfm"),
+    "33 cm 915–928": (921.5, 915, 928, "nfm"),
+    "23 cm 1240–1255": (1247.5, 1240, 1255, "nfm"),
+    "23 cm 1255–1270": (1262.5, 1255, 1270, "nfm"),
+    "23 cm 1270–1285": (1277.5, 1270, 1285, "nfm"),
+    "23 cm 1285–1300": (1292.5, 1285, 1300, "nfm"),
+}
 AGC_SPEEDS = {"slow": (1.5, 6), "med": (1.1, 20), "fast": (0.2, 50)}
 AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0),
               "hang": (0, 60), "recovery": (0, 120)}
@@ -43,7 +69,10 @@ SLOTS = 16
 MONITOR_GROUP = "radio:MONITOR"
 LIFETIME = 1200
 HEADER = struct.Struct("!BHH")
+PCM_HEADER = struct.Struct("!BHHB")
 GROUP_HEADER = struct.Struct("!IHH")
+RTP_WFM_MONO, RTP_WFM_STEREO = 112, 113  # KA9Q's fixed 48 kHz L16 payload types
+STEREO_STATUS_TIMEOUT = 1.0
 WIDE_SIDEBANDS = (-5000, 5000)
 CSV_AGC_FIELDS = {"agc_gain_db": "gain", "agc_headroom_dbfs": "headroom", "agc_threshold_db": "threshold",
                   "agc_hang_seconds": "hang", "agc_recovery_db_per_second": "recovery"}
@@ -221,6 +250,35 @@ def rtp_pcm(packet):
     return int.from_bytes(packet[8:12], "big"), int.from_bytes(packet[2:4], "big"), packet[offset:end]
 
 
+def broadcast_stereo(index, hz, mode):
+    return index < SLOTS and mode == "wfm" and 88_000_000 <= hz <= 108_000_000
+
+
+def broadcast_pcm(payload_type, pcm):
+    """Convert KA9Q's fixed 48 kHz L16 RTP types to stereo little-endian PCM."""
+    if payload_type not in (RTP_WFM_MONO, RTP_WFM_STEREO) or (payload_type == RTP_WFM_STEREO and len(pcm) % 4):
+        return None
+    samples = array.array("h", pcm)
+    if payload_type == RTP_WFM_MONO:
+        # Preserve the stereo stream format through radiod's mono pilot fallback.
+        duplicated = array.array("h", [0]) * (2 * len(samples))
+        duplicated[::2] = samples
+        duplicated[1::2] = samples
+        samples = duplicated
+    samples.byteswap()
+    return samples.tobytes()
+
+
+def mono_pcm(pcm):
+    samples = array.array("h", pcm)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    mixed = array.array("h", ((left + right) // 2 for left, right in zip(samples[::2], samples[1::2])))
+    if sys.byteorder == "big":
+        mixed.byteswap()
+    return mixed.tobytes()
+
+
 class Receiver:
     def __init__(self, config, state_file, demo=False):
         self.config = config
@@ -229,12 +287,35 @@ class Receiver:
                 or any(type(edge) is not int for edge in limits) or not 5_000 <= limits[0] < limits[1] <= 2_000_000_000):
             raise ValueError("frequency_limits_hz must contain increasing minimum and maximum frequencies.")
         self.frequency_limits = tuple(limits)
+        self.fobos_band_tuner = config.get("fobos_band_tuner", False)
+        if type(self.fobos_band_tuner) is not bool:
+            raise ValueError("fobos_band_tuner must be true or false.")
+        presets = config.get("fobos_presets", {})
+        if self.fobos_band_tuner:
+            if "fobos_presets" in config:
+                raise ValueError("Use either fobos_band_tuner or fobos_presets.")
+            presets = {name: round(center * 1e6) for name, (center, _, _, _) in FOBOS_BANDS.items()}
+        if not isinstance(presets, dict) or any(
+            not isinstance(name, str) or not 1 <= len(name.strip()) <= 40 or not name.isprintable()
+            or type(center) is not int or not 50_000_000 <= center <= 2_000_000_000
+            for name, center in presets.items()
+        ):
+            raise ValueError("fobos_presets must map names to centers from 50 MHz to 2 GHz in Hz.")
+        centers = sorted(presets.values())
+        if any(upper - lower <= 3000 for lower, upper in zip(centers, centers[1:])):
+            raise ValueError("Fobos preset centers must be more than 3 kHz apart.")
+        self.fobos_presets = presets
+        self.fobos_lock = threading.Lock()
+        self.fobos_frontend = None
+        self.fobos_last_seen = -math.inf
         modes = config.get("modes", DEFAULT_MODES)
         if (not isinstance(modes, (list, tuple)) or not modes
                 or any(not isinstance(mode, str) or mode not in MODES for mode in modes)
                 or len(set(modes)) != len(modes)):
             raise ValueError("modes must list unique receive modes supported by the console.")
         self.modes = tuple(modes)
+        if self.fobos_band_tuner and not {"am", "nfm", "wfm"} <= set(self.modes):
+            raise ValueError("The Fobos Band tuner needs AM, NFM, and WFM in its configured modes.")
         initial_mode = self.modes[0]
         initial_hz = config.get("default_frequency_hz")
         if initial_hz is not None and not self.accepts_frequency(initial_hz):
@@ -279,9 +360,12 @@ class Receiver:
             starters = [initial_hz]
         self.bank = [{"id": i + 1, "hz": starters[i] if i < len(starters) else None,
                       "mode": initial_mode, "active": False, "snr": None, "updated": None}
-                     for i in range(SLOTS)]
-        self.monitor = [dict(row, hz=None) for row in self.bank]
+                     for i in range(1 if self.fobos_band_tuner else SLOTS)]
+        self.monitor = [] if self.fobos_band_tuner else [dict(row, hz=None) for row in self.bank]
         self.tuners = self.bank + self.monitor
+        self.stereo_seen = [-math.inf] * len(self.tuners)
+        if demo and presets:
+            self.fobos_frontend = ((limits[0] + limits[1]) / 2, FOBOS_INPUT_RATE, -9_400_000, 9_400_000)
         self.hidden_presets = []
         self.names = {}
         if self.names_file.is_file() and not demo:
@@ -294,10 +378,10 @@ class Receiver:
                 print(f"Could not read channel names: {exc}", flush=True)
         if state_file.is_file() and not demo:
             saved = json.loads(state_file.read_text())
-            self.hidden_presets = saved[SLOTS:]
+            self.hidden_presets = saved[len(self.bank):]
             for slot, row in zip(self.bank, saved):
                 hz, mode = row.get("hz"), row.get("mode")
-                if hz is None or self.accepts_frequency(hz):
+                if hz is None or self.accepts_frequency(hz) or (presets and type(hz) is int and 5_000 <= hz <= 2_000_000_000):
                     slot["hz"] = hz
                 if mode in self.modes:
                     slot["mode"] = mode
@@ -325,12 +409,79 @@ class Receiver:
                 raise
             threading.Thread(target=self.receive, daemon=True).start()
             threading.Thread(target=self.renew, daemon=True).start()
+            if presets:
+                threading.Thread(target=self.watch_fobos, daemon=True).start()
 
     def accepts_frequency(self, hz):
         return type(hz) is int and self.frequency_limits[0] <= hz <= self.frequency_limits[1]
 
     def frequency_hz(self, value):
-        return frequency_hz(value, self.frequency_limits)
+        return frequency_hz(value, self.tuning_limits())
+
+    def fobos_preset(self, center):
+        return next((name for name, hz in self.fobos_presets.items() if abs(hz - center) <= 1500), None)
+
+    def tuning_limits(self, hardware_only=False):
+        if not self.fobos_presets:
+            return self.frequency_limits
+        frontend = self.fobos_frontend
+        if frontend is None:
+            raise RuntimeError("Waiting for Fobos RF status from radiod.")
+        center, rate, low, high = frontend
+        if rate != FOBOS_INPUT_RATE:
+            raise RuntimeError("Set the Fobos radiod hardware sample rate to 20 MS/s.")
+        if center < 50_000_000 - 1500:
+            raise RuntimeError("Fobos presets require the tunable RF input.")
+        selected = self.fobos_preset(center)
+        nominal = self.fobos_presets.get(selected, center)
+        lower = math.ceil(max(5_000, nominal - FOBOS_HALF_WINDOW, center + low + FOBOS_FILTER_MARGIN))
+        upper = math.floor(min(2_000_000_000, nominal + FOBOS_HALF_WINDOW, center + high - FOBOS_FILTER_MARGIN))
+        if self.fobos_band_tuner and not hardware_only:
+            if selected is None:
+                raise RuntimeError("Choose a Fobos band to enable tuning.")
+            _, band_low, band_high, _ = FOBOS_BANDS[selected]
+            lower = max(lower, round(band_low * 1e6))
+            upper = min(upper, round(band_high * 1e6))
+        if lower >= upper:
+            raise RuntimeError("Fobos reported no usable frequencies in the console tuning range.")
+        return lower, upper
+
+    def watch_fobos(self):
+        while not self.done.is_set():
+            with self.fobos_lock:
+                try:
+                    self.fobos_frontend = self.spectrum.frontend_status()
+                    self.fobos_last_seen = time.monotonic()
+                except (OSError, RuntimeError):
+                    self.fobos_frontend = None
+            self.done.wait(2)
+
+    def set_fobos_preset(self, name):
+        if not isinstance(name, str) or name not in self.fobos_presets:
+            raise ValueError("Choose a configured Fobos RF preset.")
+        requested = self.fobos_presets[name]
+        with ExitStack() as stack:
+            for lock in self.slot_locks:
+                stack.enter_context(lock)
+            stack.enter_context(self.fobos_lock)
+            if not self.demo:
+                self.fobos_frontend = None
+                self.fobos_frontend = self.spectrum.frontend_status()
+                self.fobos_last_seen = time.monotonic()
+            self.tuning_limits(hardware_only=True)
+            if self.fobos_preset(self.fobos_frontend[0]) != name:
+                if self.demo:
+                    self.fobos_frontend = (requested, *self.fobos_frontend[1:])
+                else:
+                    self.fobos_frontend = None
+                    self.fobos_frontend = self.spectrum.frontend_status(requested)
+            low, high = self.tuning_limits()
+            with self.lock:
+                for row in self.tuners:
+                    if row["active"] and not low <= row["hz"] <= high:
+                        row.update(active=False, snr=None, updated=None)
+                        row.pop("sidebandOriginal", None)
+            return self.status()
 
     def group_is_read_only(self, source, lan_monitor=False):
         return source in self.read_only_groups or (
@@ -339,16 +490,34 @@ class Receiver:
 
     def status(self, lan_monitor=False):
         with self.lock:
-            if time.monotonic() >= self.next_group_scan:
+            now = time.monotonic()
+            if now >= self.next_group_scan:
                 self.groups = read_groups(self.config)
-                self.next_group_scan = time.monotonic() + 3
+                self.next_group_scan = now + 3
             groups = [dict(group, readOnly=self.group_is_read_only(group["id"], lan_monitor)) for group in self.groups]
+            limits = None
+            with suppress(RuntimeError):
+                limits = self.tuning_limits()
+            frontend = self.fobos_frontend
+            fobos = None
+            if self.fobos_presets:
+                fobos = {"centerHz": frontend[0] if frontend else None, "sampleRate": frontend[1] if frontend else None,
+                         "presets": self.fobos_presets,
+                         "selected": self.fobos_preset(frontend[0]) if frontend else None}
+                if self.fobos_band_tuner:
+                    fobos["bands"] = {name: mode for name, (_, _, _, mode) in FOBOS_BANDS.items()}
+                    fobos["connected"] = self.demo or now - self.fobos_last_seen <= FOBOS_STATUS_MAX_AGE
+            channels = [
+                dict(row, stereo=bool(row["active"] and row["updated"] and
+                                      now - self.stereo_seen[index] < STEREO_STATUS_TIMEOUT))
+                for index, row in enumerate(self.bank)
+            ]
             return {"demo": self.demo, "radio": self.config["radio"], "modes": self.modes,
                     "receiverName": self.config.get("receiver_name", self.config["radio"]),
-                    "frequencyLimitsHz": self.frequency_limits, "sampleRates": SAMPLE_RATES,
+                    "frequencyLimitsHz": limits, "sampleRates": SAMPLE_RATES, "fobosFrontend": fobos,
                     "modeRates": {mode: MODES[mode] for mode in self.modes},
                     "decoders": {name: decoder_available(path) for name, path in self.decoder_programs.items()},
-                    "channels": [dict(row) for row in self.bank], "groups": groups,
+                    "channels": channels, "groups": groups,
                     "monitor": [dict(row) for row in self.monitor], "names": self.names, "lanMonitor": lan_monitor}
 
     def save(self, monitor=False):
@@ -383,14 +552,19 @@ class Receiver:
     def import_channels_csv(self, source, text, lan_monitor=False):
         if self.group_is_read_only(source, lan_monitor) or source not in ("", MONITOR_GROUP):
             raise PermissionError("This channel group is read-only.")
-        channels = read_channels_csv(text, self.frequency_limits, self.modes)
+        channels = read_channels_csv(text, self.tuning_limits(), self.modes)
         monitor = source == MONITOR_GROUP
+        if not monitor and max(channels) > len(self.bank):
+            raise ValueError("The CSV contains a channel slot that is unavailable on this receiver.")
         start = SLOTS if monitor else 0
         indices = [start + number - 1 for number in sorted(channels)]
         with ExitStack() as stack:
             for index in indices:
                 stack.enter_context(self.slot_locks[index])
             with self.lock:
+                low, high = self.tuning_limits()
+                if any(not low <= row["hz"] <= high for row in channels.values()):
+                    raise ValueError("A CSV frequency is outside the current tuning range.")
                 if monitor and max(channels) > self.monitor_channel_count():
                     raise ValueError("The CSV contains a slot that is unavailable in MONITOR.")
                 previous = [dict(self.tuners[index]) for index in indices]
@@ -411,9 +585,12 @@ class Receiver:
                     raise
                 for index in indices:
                     self.last_command[index] = 0.0
+                    self.stereo_seen[index] = -math.inf
                 return {"imported": sorted(channels), "rows": [dict(row) for row in (self.monitor if monitor else self.bank)]}
 
     def rename_channel(self, source, channel, name):
+        if self.fobos_band_tuner:
+            raise ValueError("The Fobos channel uses a Band selector.")
         if not isinstance(source, str) or type(channel) is not int or not isinstance(name, str):
             raise ValueError("Expected a channel name and source.")
         name = name.strip()
@@ -450,10 +627,12 @@ class Receiver:
         options = [self.config["tune"], "--radio", self.config["radio"], "--locale", "C",
                    "--ssrc", str(self.ssrc_base + index)]
         rate = sample_rate or max(MODES[mode], self.tuners[index].get("sampleRate", 0))
+        stereo = broadcast_stereo(index, hz, mode)
+        encoding = "s16be" if stereo else "s16le"
         if apply:
             options.extend(["--frequency", f"{hz // 1000}k{hz % 1000:03}", "--mode", mode,
-                            "--destination", self.config["audio_group"], "--channels", "1",
-                            "--encoding", "s16le", "--lifetime", str(LIFETIME)])
+                            "--destination", self.config["audio_group"], "--channels", "2" if stereo else "1",
+                            "--encoding", encoding, "--lifetime", str(LIFETIME)])
         if apply or sample_rate is not None:
             options.extend(("--samprate", str(rate)))
         if edges is not None:
@@ -464,7 +643,7 @@ class Receiver:
             raise RuntimeError("No tuning confirmation from radiod. Check the radio connection.") from None
         reply = result.stdout.replace(",", "")
         expected = [rf"^Frequency {hz}\.000 Hz$", rf"^Preset {mode}$", rf"^Sample rate {rate} Hz$",
-                    "^Channels 1$", "^Encoding s16le$",
+                    "^Channels [12]$" if stereo else "^Channels 1$", rf"^Encoding {encoding}$",
                     rf"^Destination socket: {re.escape(self.config['audio_group'])}:5004$"]
         if not all(re.search(pattern, reply, re.M) for pattern in expected):
             raise RuntimeError("Radiod did not confirm the requested frequency, mode, and PCM format.")
@@ -495,12 +674,14 @@ class Receiver:
             raise RuntimeError("Could not open the native FM gate on this channel.") from None
 
     def tune(self, index, hz, mode):
-        if mode not in self.modes or not self.accepts_frequency(hz):
-            raise ValueError("Choose a frequency and mode supported by this receiver.")
         with self.slot_locks[index]:
+            low, high = self.tuning_limits()
+            if mode not in self.modes or type(hz) is not int or not low <= hz <= high:
+                raise ValueError("Choose a frequency and mode supported by the current receiver range.")
             with self.lock:
                 row = self.tuners[index]
                 previous = dict(row)
+                self.stereo_seen[index] = -math.inf
                 row.update(active=False, snr=None, updated=None)
                 edges = row.get("passbandOverride") if row["mode"] == mode else None
                 original = row.get("sidebandOriginal") if edges is not None else None
@@ -672,6 +853,8 @@ class Receiver:
             return dict(row)
 
     def monitor_channel_count(self):
+        if self.fobos_band_tuner:
+            return 0
         group = next((item for item in self.groups if item["id"] == MONITOR_GROUP), None)
         return min(SLOTS, len(group["streams"])) if group else 0
 
@@ -709,8 +892,13 @@ class Receiver:
                     audio_ssrc = stream["ssrc"] if source.startswith("radio:") else None
                     linked = True
             hz, mode = row["hz"], row["mode"]
-            if not row["active"] or type(hz) is not int or hz < 5_000 or hz > max(100_000_000, self.frequency_limits[1]):
+            if (not row["active"] or type(hz) is not int or hz < 5_000
+                    or (not self.fobos_presets and hz > max(100_000_000, self.frequency_limits[1]))):
                 raise ValueError("Tune this channel first." if for_decoder else "Tune this channel to see its RF spectrum.")
+            if self.fobos_presets:
+                low, high = self.tuning_limits()
+                if not low <= hz <= high:
+                    raise ValueError("This channel is outside the current Fobos tuning range.")
             if not for_decoder and mode not in MODES:
                 raise ValueError("The spectrum is unavailable in this receive mode.")
             if not linked and (not row["updated"] or time.time() - row["updated"] > 7):
@@ -728,6 +916,7 @@ class Receiver:
 
     def release(self, index):
         with self.slot_locks[index], self.lock:
+            self.stereo_seen[index] = -math.inf
             self.bank[index].update(active=False, snr=None, updated=None)
             self.bank[index].pop("sidebandOriginal", None)
             return dict(self.bank[index])
@@ -744,6 +933,13 @@ class Receiver:
                 try:
                     if row["active"]:
                         hz, mode = row["hz"], row["mode"]
+                        if self.fobos_presets:
+                            low, high = self.tuning_limits()
+                            if not low <= hz <= high:
+                                with self.lock:
+                                    row.update(active=False, snr=None, updated=None)
+                                    row.pop("sidebandOriginal", None)
+                                continue
                         original = row.get("sidebandOriginal")
                         apply = row["updated"] is None
                         if not apply:
@@ -788,16 +984,27 @@ class Receiver:
             if old and now - old[1] < 0.4 and not 0 < (sequence - old[0]) % 65536 < 32768:
                 continue
             previous[index] = (sequence, now)
+            payload_type = packet[1] & 127
             with self.lock:
                 row = self.tuners[index]
+                if not row["active"] or not row["updated"]:
+                    continue
+                stereo = broadcast_stereo(index, row["hz"], row["mode"])
+                if stereo:
+                    if payload_type == RTP_WFM_STEREO and len(pcm) % 4 == 0:
+                        self.stereo_seen[index] = now
+                    elif payload_type == RTP_WFM_MONO:
+                        self.stereo_seen[index] = -math.inf
                 monitor = index >= SLOTS
                 clients = tuple(self.monitor_clients if monitor else self.clients)
-                if not row["active"] or not row["updated"] or not clients:
+                if not clients:
                     continue
                 rate = row.get("sampleRate", MODES[row["mode"]])
                 tuning = (row["hz"], row["mode"], rate)
             channel = index % SLOTS + 1
-            block = (channel, tuning, pcm) if monitor else HEADER.pack(channel, rate, len(pcm)) + pcm
+            if stereo and (pcm := broadcast_pcm(payload_type, pcm)) is None:
+                continue
+            block = (channel, tuning, pcm) if monitor else (channel, rate, 2 if stereo else 1, pcm)
             for client in clients:
                 try:
                     client.put_nowait(block)
@@ -816,27 +1023,66 @@ class Handler(BaseHTTPRequestHandler):
         if len(args) > 1 and str(args[1]) not in {"200", "204"}:
             super().log_message(fmt, *args)
 
-    def send(self, body, kind="application/json", status=200):
+    def send(self, body, kind="application/json", status=200, headers=()):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
     def respond(self, data, status=200):
         self.send(json.dumps(data, allow_nan=False).encode(), status=status)
 
+    def can_edit_monitor(self):
+        proxy = self.server.wan_proxy
+        return self.server.lan_monitor_network is not None or (
+            proxy is not None and proxy.allow_monitor_tuning
+            and self.headers.get("Host") in proxy.hosts
+            and ipaddress.IPv4Address(self.client_address[0]) == proxy.peer
+        )
+
     def trusted(self, post=False):
-        network = self.server.lan_monitor_network
-        if network is not None and ipaddress.IPv4Address(self.client_address[0]) not in network:
-            return False
         host = self.headers.get("Host")
+        peer = ipaddress.IPv4Address(self.client_address[0])
+        proxy = self.server.wan_proxy
+        via_proxy = proxy is not None and host in proxy.hosts
+        if via_proxy:
+            # Only the Apache host may use the public hostname on this HTTP listener.
+            if peer != proxy.peer:
+                return False
+            scheme = "https"
+        else:
+            network = self.server.lan_monitor_network
+            networks = (network,) if network is not None else self.server.lan_access_networks
+            if host not in self.server.hosts or (networks is not None and not any(peer in net for net in networks)):
+                return False
+            scheme = "https" if self.server.wan_access else "http"
         site = self.headers.get("Sec-Fetch-Site")
-        return (host in self.server.hosts and site not in {"cross-site", "same-site"}
-                and (not post or self.headers.get("Origin") == f"http://{host}"))
+        wan_page_link = ((via_proxy or self.server.wan_access is not None) and not post
+                         and urlsplit(self.path).path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                         and self.headers.get("Sec-Fetch-Dest") == "document")
+        return ((site not in {"cross-site", "same-site"} or wan_page_link)
+                and (not post or self.headers.get("Origin") == f"{scheme}://{host}"))
+
+    def authorize(self, post=False):
+        if not self.trusted(post):
+            error = ("Use the receiver console to control channels." if post else
+                     "Open the receiver console at a configured address.")
+            self.respond({"error": error}, 403)
+            return False
+        wan = self.server.wan_access
+        if wan is not None:
+            authorization = self.headers.get_all("Authorization", [])
+            if len(authorization) != 1 or not wan.credentials.accepts(authorization[0]):
+                self.send(b'{"error":"WAN sign-in required."}', status=401,
+                          headers=(("WWW-Authenticate", CHALLENGE),))
+                return False
+        return True
 
     def receiver_path(self, path):
         self.receiver = self.server.receiver
@@ -849,18 +1095,17 @@ class Handler(BaseHTTPRequestHandler):
         return path
 
     def do_GET(self):
-        if not self.trusted():
-            self.respond({"error": "Open the receiver console at its configured LAN address."}, 403)
+        if not self.authorize():
             return
         request = urlsplit(self.path)
         path = self.receiver_path(request.path)
         if path is None:
             return
         if path == "/api/status":
-            lan = self.server.lan_monitor_network is not None
-            status = self.receiver.status(lan)
+            can_edit_monitor = self.can_edit_monitor()
+            status = self.receiver.status(can_edit_monitor)
             if self.receiver is self.server.receiver and self.server.secondary:
-                status["secondary"] = self.server.secondary.status(lan)
+                status["secondary"] = self.server.secondary.status(can_edit_monitor)
             self.respond(status)
         elif path == "/api/channels.csv":
             source = parse_qs(request.query).get("source", [""])[0]
@@ -874,7 +1119,7 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(request.query)
             group_id = query.get("group", [None])[0]
             if group_id is None:
-                self.audio()
+                self.audio(stereo=query.get("format", [""])[0] == "2")
             else:
                 full_group = query.get("layout", [""])[0] == "full"
                 self.group_audio(group_id, None if full_group else query.get("page", ["0"])[0])
@@ -906,8 +1151,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": "Live spectrum is unavailable in demo mode."}, 503)
             return
         try:
-            target = receiver.spectrum_target(channel, source)
-            frame = receiver.spectrum.snapshot(*target, include_spectrum=include_spectrum)
+            with receiver.fobos_lock if receiver.fobos_presets else nullcontext():
+                target = receiver.spectrum_target(channel, source)
+                frame = receiver.spectrum.snapshot(*target, include_spectrum=include_spectrum)
         except ValueError as exc:
             self.respond({"error": str(exc)}, 400)
         except RuntimeError as exc:
@@ -918,8 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(frame)
 
     def do_POST(self):
-        if not self.trusted(post=True):
-            self.respond({"error": "Use the receiver console to control channels."}, 403)
+        if not self.authorize(post=True):
             return
         request = urlsplit(self.path)
         path = self.receiver_path(request.path)
@@ -932,8 +1177,9 @@ class Handler(BaseHTTPRequestHandler):
             self.import_channels_csv(parse_qs(request.query).get("source", [""])[0])
             return
         rename = path == "/api/channel-names"
+        fobos_preset = path == "/api/fobos-preset" and self.receiver is self.server.secondary
         match = re.fullmatch(r"/api/channels/(\d{1,2})", path)
-        if not rename and (not match or not 1 <= int(match[1]) <= SLOTS):
+        if not (rename or fobos_preset) and (not match or not 1 <= int(match[1]) <= SLOTS):
             self.respond({"error": "Channel not found."}, 404)
             return
         try:
@@ -947,11 +1193,13 @@ class Handler(BaseHTTPRequestHandler):
             receiver = self.receiver
             source = command.get("source")
             if isinstance(source, str) and receiver.group_is_read_only(
-                source, self.server.lan_monitor_network is not None,
+                source, self.can_edit_monitor(),
             ):
                 self.respond({"error": "This channel group is read-only."}, 403)
                 return
-            if rename:
+            if fobos_preset:
+                row = receiver.set_fobos_preset(command.get("preset"))
+            elif rename:
                 row = receiver.rename_channel(source, command.get("channel"), command.get("name"))
             else:
                 index = int(match[1]) - 1
@@ -960,6 +1208,9 @@ class Handler(BaseHTTPRequestHandler):
                     index = receiver.monitor_slot(index)
                 elif source is not None:
                     raise ValueError("This channel group is read-only.")
+                elif index >= len(receiver.bank):
+                    self.respond({"error": "Channel not found."}, 404)
+                    return
                 if action == "reset" and source == MONITOR_GROUP:
                     row = receiver.reset_monitor(index)
                 elif action == "release" and source is None:
@@ -994,7 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def import_channels_csv(self, source):
         receiver = self.receiver
-        lan_monitor = self.server.lan_monitor_network is not None
+        lan_monitor = self.can_edit_monitor()
         try:
             self.connection.settimeout(4)
             size = int(self.headers.get("Content-Length", 0))
@@ -1013,6 +1264,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({"error": "Save the CSV as UTF-8 and try again."}, 400)
         except ValueError as exc:
             self.respond({"error": str(exc)}, 400)
+        except RuntimeError as exc:
+            self.respond({"error": str(exc)}, 503)
         except OSError:
             self.respond({"error": "The receiver could not save the imported channels."}, 503)
         else:
@@ -1075,7 +1328,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             receiver.decoder_slots.release()
 
-    def audio(self):
+    def audio(self, stereo=False):
         receiver = self.receiver
         client = queue.Queue(maxsize=96)
         with receiver.lock:
@@ -1087,13 +1340,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.close_connection = True
         self.connection.settimeout(4)
+        keepalive = PCM_HEADER.pack(0, 0, 0, 0) if stereo else HEADER.pack(0, 0, 0)
         try:
-            self.begin_audio()
+            self.begin_audio(keepalive, stereo)
             while not receiver.done.is_set():
                 try:
-                    block = client.get(timeout=0.8)
+                    channel, rate, channels, pcm = client.get(timeout=0.8)
                 except queue.Empty:
-                    block = HEADER.pack(0, 0, 0)
+                    self.wfile.write(keepalive)
+                    continue
+                if stereo:
+                    block = PCM_HEADER.pack(channel, rate, len(pcm), channels) + pcm
+                else:
+                    if channels == 2:
+                        pcm = mono_pcm(pcm)
+                    block = HEADER.pack(channel, rate, len(pcm)) + pcm
                 self.wfile.write(block)
         except OSError:
             pass
@@ -1101,14 +1362,16 @@ class Handler(BaseHTTPRequestHandler):
             with receiver.lock:
                 receiver.clients.discard(client)
 
-    def begin_audio(self, header=HEADER):
+    def begin_audio(self, keepalive, stereo=False):
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
+        if stereo:
+            self.send_header("X-KA9Q-PCM-Format", "2")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(header.pack(0, 0, 0))
+        self.wfile.write(keepalive)
 
     @staticmethod
     def join_group(source, group, interface, timeout):
@@ -1133,6 +1396,7 @@ class Handler(BaseHTTPRequestHandler):
         start = 0 if page_text is None else int(page_text) * SLOTS
         channels = group["streams"] if page_text is None else group["streams"][start:start + SLOTS]
         header = GROUP_HEADER if page_text is None else HEADER
+        keepalive = header.pack(0, 0, 0)
         if not channels:
             self.respond({"error": "This group page has no channels."}, 404)
             return
@@ -1159,7 +1423,7 @@ class Handler(BaseHTTPRequestHandler):
                 mapping = {channel["ssrc"]: i + 1 for i, channel in enumerate(channels)}
                 self.close_connection = True
                 self.connection.settimeout(4)
-                self.begin_audio(header)
+                self.begin_audio(keepalive)
                 last_write = time.monotonic()
                 while not receiver.done.is_set():
                     if monitor and self.write_monitor_audio(receiver, client, monitor_count, header, 0 if joined else 0.25):
@@ -1185,7 +1449,7 @@ class Handler(BaseHTTPRequestHandler):
                             self.wfile.write(header.pack(channel, group["rate"], len(pcm)) + pcm)
                             last_write = time.monotonic()
                     if time.monotonic() - last_write > 0.6:
-                        self.wfile.write(header.pack(0, 0, 0))
+                        self.wfile.write(keepalive)
                         last_write = time.monotonic()
         except OSError:
             pass
@@ -1210,13 +1474,30 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ConsoleServer(ThreadingHTTPServer):
-    def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None, secondary=None):
+    def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None, secondary=None,
+                 lan_access_networks=None, wan_access=None, wan_proxy=None):
         self.receiver = receiver
         self.secondary = secondary
         self.hosts = set(hosts)
         self.group_slots = group_slots
         self.lan_monitor_network = lan_monitor_network
+        self.lan_access_networks = lan_access_networks
+        self.wan_access = wan_access
+        self.wan_proxy = wan_proxy
         super().__init__(address, Handler)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        if self.wan_access is None:
+            return connection, address
+        try:
+            connection.settimeout(10)
+            # Handshake in the request thread so a stalled client cannot block new connections.
+            tls = self.wan_access.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False)
+        except BaseException:
+            connection.close()
+            raise
+        return tls, address
 
 
 def main():
@@ -1224,7 +1505,17 @@ def main():
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--demo", action="store_true", help="preview controls without radio or audio")
     args = parser.parse_args()
-    config = json.loads(Path(args.config).read_text())
+    config_path = Path(args.config).resolve()
+    config = json.loads(config_path.read_text())
+    if "fobos_presets" in config or "fobos_band_tuner" in config:
+        raise ValueError("Configure the Fobos tuner in secondary_receiver.")
+    monitor_config = config.get("monitor_lan")
+    monitor_port = monitor_config.get("port") if isinstance(monitor_config, dict) else None
+    if config.get("wan_access") is not None and config.get("wan_proxy") is not None:
+        raise ValueError("Configure either wan_access or wan_proxy.")
+    wan = load_wan_access(config.get("wan_access"), config_path.parent, (config["port"], monitor_port))
+    proxy = load_wan_proxy(config.get("wan_proxy"))
+    protected_access = wan or proxy
     receiver = Receiver(config, Path(config["state_file"]), demo=args.demo)
     secondary = None
     if (extra := config.get("secondary_receiver")) is not None:
@@ -1245,18 +1536,25 @@ def main():
     group_slots = threading.BoundedSemaphore(4)
     with ExitStack() as stack:
         server = stack.enter_context(ConsoleServer((config["bind"], config["port"]), receiver,
-                                                   config["allowed_hosts"], group_slots, secondary=secondary))
-        lan_server = None
+                                                   config["allowed_hosts"], group_slots, secondary=secondary,
+                                                   lan_access_networks=protected_access.lan_networks if protected_access else None,
+                                                   wan_proxy=proxy))
+        additional_servers = []
         if receiver.monitor_lan is not None:
             interface, port = receiver.monitor_lan
             host = str(interface.ip)
             lan_host = host if port == 80 else f"{host}:{port}"
             lan_server = stack.enter_context(ConsoleServer((host, port), receiver, [lan_host], group_slots,
                                                            lan_monitor_network=interface.network, secondary=secondary))
+            additional_servers.append((lan_server, f"MONITOR LAN tuning at http://{lan_host}"))
+        if wan:
+            wan_server = stack.enter_context(ConsoleServer(wan.address, receiver, wan.hosts, group_slots,
+                                                           secondary=secondary, wan_access=wan))
+            additional_servers.append((wan_server, f"WAN sign-in over HTTPS on port {wan.address[1]}."))
 
         def stop_servers():
-            if lan_server is not None:
-                lan_server.shutdown()
+            for listener, _ in additional_servers:
+                listener.shutdown()
             server.shutdown()
 
         def shutdown(*_):
@@ -1268,9 +1566,9 @@ def main():
 
         signal.signal(signal.SIGINT, shutdown)
         signal.signal(signal.SIGTERM, shutdown)
-        if lan_server is not None:
-            threading.Thread(target=lan_server.serve_forever, daemon=True).start()
-            print(f"MONITOR LAN tuning at http://{lan_host}", flush=True)
+        for listener, message in additional_servers:
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+            print(message, flush=True)
         print(f"KA9Q receiver console listening at http://{config['bind']}:{config['port']}", flush=True)
         server.serve_forever()
 

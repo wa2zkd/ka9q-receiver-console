@@ -46,3 +46,15 @@ test("keeps channel recordings independent and rejects a mixed-rate WAV", async 
   assert.deepEqual([...oldRate.subarray(44)], [1, 2]);
   assert.deepEqual([...otherChannel.subarray(44)], [3, 4]);
 });
+
+test("preserves interleaved stereo samples and WAV channel metadata", async () => {
+  const recording = new PcmRecording(105900000, "wfm", 1);
+  const pcm = Buffer.from([1, 0, 3, 0, 255, 255, 253, 255]);
+  assert.equal(recording.append(48000, pcm, 2), true);
+  assert.equal(recording.append(48000, pcm, 1), false);
+  const file = Buffer.from(await recording.wav().arrayBuffer());
+  assert.equal(file.readUInt16LE(22), 2);
+  assert.equal(file.readUInt32LE(28), 192000);
+  assert.equal(file.readUInt16LE(32), 4);
+  assert.deepEqual(file.subarray(44), pcm);
+});

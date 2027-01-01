@@ -4,3 +4,4 @@ __pycache__/
 /channel-bank*.json
 /.freedv-build/
 /freedv-receive
+/wan-users.json

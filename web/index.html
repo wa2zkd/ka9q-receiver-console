@@ -50,8 +50,15 @@
     <section aria-labelledby="channels-heading">
       <div class="bank-heading">
         <h2 id="channels-heading" title="Tune, monitor, and mix the channels in the selected source.">Channel bank</h2>
+        <label>Sort
+          <select id="channel-sort" title="Sort the channel list by slot, by name, or with tuned channels first and names alphabetized within each group.">
+            <option value="slot">Channel order</option>
+            <option value="name">Name</option>
+            <option value="tuned">Tuned first</option>
+          </select>
+        </label>
         <label>Rows
-          <select id="channel-rows" title="Set how many channel rows to show at once. Scroll to reach the other channels.">
+          <select id="channel-rows" title="Set how many rows to show in the scrolling channel list.">
             <option>1</option><option>2</option><option>3</option><option selected>4</option>
             <option>5</option><option>6</option><option>7</option><option>8</option>
             <option>9</option><option>10</option><option>11</option><option>12</option>
@@ -65,16 +72,23 @@
         <button id="export-channels" type="button" title="Download the selected source’s saved frequency, mode, AGC, and passband settings as CSV." disabled>Export CSV</button>
         <button id="import-channels" type="button" title="Import a CSV into the selected source. Only the channel slots listed in the file are updated." disabled>Import CSV</button>
         <input id="channel-csv" type="file" accept=".csv,text/csv" aria-label="Select a channel CSV file" title="Choose a CSV file with channel numbers and receiver settings." hidden>
-        <p id="tuning-ranges" title="Configured tuning ranges in MHz. Enter channel frequencies in kHz." hidden></p>
+        <p id="tuning-ranges" title="Configured tuning ranges in MHz. Each frequency field shows its entry units." hidden></p>
+        <label id="fobos-preset-control" hidden>Fobos RF
+          <select id="fobos-preset" title="Choose a Fobos center-frequency preset. The hardware sample rate is 20 MS/s."></select>
+        </label>
+        <button id="apply-fobos-preset" type="button" title="Move the shared Fobos tuning window. Channels outside the new window go to standby with their settings saved." hidden disabled>Apply preset</button>
+        <p id="fobos-rf-status" role="status" title="The center frequency and hardware sample rate reported by Fobos." hidden></p>
+        <p id="fobos-preset-result" role="status" title="Whether the Fobos center-frequency change was confirmed." hidden></p>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
         <p id="channel-csv-status" role="status" title="Whether the channel CSV was saved or imported, or why the transfer failed." hidden></p>
       </div>
+      <div id="pinned-fobos" hidden></div>
       <div id="channels" class="channels" role="region" aria-label="Channel list" tabindex="0" title="Scroll inside the channel list to see more rows. With the list focused, use the arrow keys or Page Up and Page Down."></div>
     </section>
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.12</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.13</code></span>
     </footer>
   </main>
 
@@ -94,6 +108,7 @@
           <div class="channel-readings">
             <span class="rf-snr" title="Radio-reported signal-to-noise ratio in dB for this channel’s passband. A dash means there is no current reading.">— dB SNR</span>
             <input class="channel-name" type="text" maxlength="10" placeholder="Name" title="Name this channel with up to 10 characters. Press Enter to save it for all listeners." autocomplete="off" spellcheck="false" readonly>
+            <select class="fobos-band" aria-label="Band" title="Choose the shared Fobos band or sub-band at 20 MS/s. Then enter a frequency and press Tune." hidden></select>
           </div>
           <p class="channel-name-error" role="status" title="Why the channel name could not be saved." hidden></p>
           <div class="meter" aria-hidden="true" title="Incoming peak audio level before filters, squelch, or mixer settings."><i></i></div>

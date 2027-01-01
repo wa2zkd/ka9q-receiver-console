@@ -5,6 +5,8 @@
   "groups": [],
   "read_only_groups": ["radio:HFDL"],
   "monitor_lan": null,
+  "wan_access": null,
+  "wan_proxy": null,
   "tune": "/usr/local/bin/tune",
   "audio_group": "239.255.0.17",
   "bind": "127.0.0.1",
