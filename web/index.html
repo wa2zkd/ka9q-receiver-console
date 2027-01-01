@@ -42,7 +42,10 @@
         <span>Master volume</span><span id="master-label" aria-hidden="true">45%</span>
         <input id="master-volume" type="range" min="0" max="100" value="45" title="Adjust the overall speaker volume.">
       </label>
-      <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
+      <span class="master-actions">
+        <button id="mute-all" type="button" aria-pressed="false" title="Mute or restore all speaker audio in this browser. Keeps your channel settings.">Mute all</button>
+        <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
+      </span>
     </section>
     <section id="recording-downloads" class="recording-downloads" aria-label="Recordings ready to save" hidden>
       <h2 title="Recordings that ended automatically are available to download here.">Recordings ready to save</h2>
@@ -82,13 +85,21 @@
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
         <p id="channel-csv-status" role="status" title="Whether the channel CSV was saved or imported, or why the transfer failed." hidden></p>
       </div>
-      <div id="pinned-fobos" hidden></div>
+      <section id="pinned-fobos" class="fobos-bank" aria-labelledby="fobos-heading" hidden>
+        <header class="fobos-bank-heading">
+          <h3 id="fobos-heading">Fubos</h3>
+          <label>Band <select id="fobos-band" title="Choose the shared Fobos band for all six channels at 20 MS/s. Channels outside the new band go to standby."></select></label>
+          <p id="fobos-band-status" title="The center frequency and hardware sample rate reported by Fobos."></p>
+          <p id="fobos-band-result" role="status" title="Whether the Fobos band change was confirmed." hidden></p>
+        </header>
+        <div id="fobos-channels" class="fobos-channels" role="region" aria-label="Fubos channels" tabindex="0" title="Tune and mix up to six channels in the selected Fobos band. Scroll here to reach every Fubos channel on a small screen."></div>
+      </section>
       <div id="channels" class="channels" role="region" aria-label="Channel list" tabindex="0" title="Scroll inside the channel list to see more rows. With the list focused, use the arrow keys or Page Up and Page Down."></div>
     </section>
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.13</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.14</code></span>
     </footer>
   </main>
 
@@ -108,10 +119,14 @@
           <div class="channel-readings">
             <span class="rf-snr" title="Radio-reported signal-to-noise ratio in dB for this channel’s passband. A dash means there is no current reading.">— dB SNR</span>
             <input class="channel-name" type="text" maxlength="10" placeholder="Name" title="Name this channel with up to 10 characters. Press Enter to save it for all listeners." autocomplete="off" spellcheck="false" readonly>
-            <select class="fobos-band" aria-label="Band" title="Choose the shared Fobos band or sub-band at 20 MS/s. Then enter a frequency and press Tune." hidden></select>
           </div>
           <p class="channel-name-error" role="status" title="Why the channel name could not be saved." hidden></p>
-          <div class="meter" aria-hidden="true" title="Incoming peak audio level before filters, squelch, or mixer settings."><i></i></div>
+          <div class="channel-audio-meter" title="Left and right audio levels after this channel’s volume and pan controls.">
+            <span aria-label="Left">L</span>
+            <div class="meter" aria-hidden="true"><i></i></div>
+            <span aria-label="Right">R</span>
+            <div class="meter meter-right" aria-hidden="true"><i></i></div>
+          </div>
         </header>
         <form class="tuning">
           <label title="Receive frequency in kilohertz, with up to three decimal places.">Frequency <span>kHz</span><input class="frequency" type="number" min="100" max="30000" step="0.001" inputmode="decimal" placeholder="8,912" required></label>
@@ -223,7 +238,7 @@
           <div class="decoder-buttons" role="group" aria-label="Channel decoder">
             <button type="button" data-decoder="cw" aria-pressed="false" title="Decode Morse tones from this channel’s audio in USB, LSB, CW-U, or CW-L.">CW</button>
             <button type="button" data-decoder="hfdl" aria-pressed="false" title="Decode HFDL messages using a private I/Q stream.">HFDL</button>
-            <button type="button" data-decoder="freedv" aria-pressed="false" title="Decode FreeDV RADE V2 using private USB audio.">FreeDV</button>
+            <button type="button" data-decoder="freedv" aria-pressed="false" title="Decode FreeDV RADE V2 using private USB or LSB audio.">FreeDV</button>
           </div>
           <p class="decoder-status processor-note" role="status" title="Tuning, signal lock, and error status for the selected decoder."></p>
           <div class="cw-options decoder-controls" hidden>
@@ -235,11 +250,11 @@
             </label>
           </div>
           <form class="freedv-options decoder-controls" aria-label="FreeDV audio and filter" hidden>
-            <label title="Lower edge of the dedicated FreeDV USB filter, in hertz.">Low (Hz)
-              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="800" required>
+            <label title="Lower edge of the dedicated FreeDV filter as an offset from the tuned frequency.">Low (Hz)
+              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="800" inputmode="numeric" required>
             </label>
-            <label title="Upper edge of the dedicated FreeDV USB filter, in hertz.">High (Hz)
-              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="2200" required>
+            <label title="Upper edge of the dedicated FreeDV filter as an offset from the tuned frequency.">High (Hz)
+              <input class="freedv-edge" type="number" min="0" max="4000" step="1" value="2200" inputmode="numeric" required>
             </label>
             <button type="submit" title="Apply these edges to the private FreeDV filter and restart decoding.">Apply edges</button>
             <button type="button" class="freedv-listen" aria-pressed="false" title="Listen to decoded speech in this channel’s mix." disabled>Listen</button>

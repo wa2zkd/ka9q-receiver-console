@@ -17,7 +17,7 @@ from pathlib import Path
 
 from spectrum import STATUS_PORT, command
 
-FREEDV_EDGES = (800, 2200)
+FREEDV_EDGES = {"usb": (800, 2200), "lsb": (-2200, -800)}
 DECODER_LEASE = 750
 INPUT_TIMEOUT = 10
 PIPE_LIMIT = 4096
@@ -51,12 +51,13 @@ def decoder_available(program):
     return isinstance(program, str) and os.path.isabs(program) and os.path.isfile(program) and os.access(program, os.X_OK)
 
 
-def freedv_edges(low, high):
-    if not (re.fullmatch(r"[0-9]{1,4}", low) and re.fullmatch(r"[0-9]{1,4}", high)):
+def freedv_edges(low, high, sideband):
+    if not (re.fullmatch(r"-?[0-9]{1,4}", low) and re.fullmatch(r"-?[0-9]{1,4}", high)):
         raise ValueError("Enter two whole-number FreeDV edges in Hz.")
     edges = int(low), int(high)
-    if not 0 <= edges[0] < edges[1] <= 4000:
-        raise ValueError("Choose ordered FreeDV edges between 0 and 4000 Hz.")
+    minimum, maximum = (-4000, 0) if sideband == "lsb" else (0, 4000)
+    if not minimum <= edges[0] < edges[1] <= maximum:
+        raise ValueError(f"Choose ordered FreeDV {sideband.upper()} edges between {minimum} and {maximum} Hz.")
     return edges
 
 
@@ -74,7 +75,7 @@ def freedv_event(line):
 
 
 class DecoderStream:
-    def __init__(self, config, kind, program, hz, edges):
+    def __init__(self, config, kind, program, hz, mode, edges=None):
         self.config = config
         self.kind = kind
         self.program = program
@@ -83,7 +84,7 @@ class DecoderStream:
         self.ssrc = 0xA0000000 | secrets.randbits(29)
         self.rate = 12000 if kind == "hfdl" else 8000
         self.channels = 2 if kind == "hfdl" else 1
-        self.mode = "iq" if kind == "hfdl" else "usb"
+        self.mode = mode
         self.frequency = f"{hz // 1000}.{hz % 1000:03}"
 
     def process_args(self):
@@ -98,19 +99,23 @@ class DecoderStream:
                 "--frequency", frequency, "--mode", self.mode, "--destination", self.config["audio_group"],
                 "--channels", str(self.channels), "--samprate", str(self.rate), "--encoding", "s16be",
                 "--lifetime", str(DECODER_LEASE)]
-        # Use ka9q-web's private USB filter. The original console channel is untouched.
         if self.kind == "freedv":
             args.extend((f"--low={self.edges[0]}", f"--high={self.edges[1]}"))
         try:
             result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=3)
         except (OSError, subprocess.SubprocessError):
             raise RuntimeError("Radiod did not confirm the private decoder channel.") from None
-        lines = set(result.stdout.replace(",", "").splitlines())
+        reply = result.stdout.replace(",", "")
+        lines = set(reply.splitlines())
         required = {f"Frequency {self.hz}.000 Hz", f"Preset {self.mode}", f"Sample rate {self.rate} Hz",
                     f"Channels {self.channels}", "Encoding s16be",
                     f"Destination socket: {self.config['audio_group']}:5004"}
         if not required <= lines:
             raise RuntimeError("Radiod did not confirm the requested decoder format.")
+        if self.kind == "freedv":
+            match = re.search(r"^Passband (-?\d+(?:\.\d+)?) Hz to (-?\d+(?:\.\d+)?) Hz", reply, re.M)
+            if not match or any(abs(float(value) - edge) > 0.06 for value, edge in zip(match.groups(), self.edges)):
+                raise RuntimeError("Radiod did not confirm the requested FreeDV passband.")
 
     def lease(self, sender, address, blocks):
         packet = command(self.ssrc, secrets.randbits(32), lifetime=blocks)
@@ -182,7 +187,7 @@ class DecoderStream:
                         if need_status:
                             need_status = False
                             yield {"type": "status", "text": "Receiving I/Q. Waiting for HFDL frames." if self.kind == "hfdl"
-                                   else "Receiving USB audio. Searching for RADE V2."}
+                                   else f"Receiving {self.mode.upper()} audio. Searching for RADE V2."}
                     else:
                         chunk = os.read(process.stdout.fileno(), 4096)
                         if not chunk:
@@ -204,6 +209,8 @@ class DecoderStream:
                     raise RuntimeError("No usable radiod samples arrived for this decoder.")
                 if now >= next_status:
                     if not still_tuned():
+                        if self.kind == "freedv":
+                            yield {"type": "retuned"}
                         return
                     yield {"type": "keepalive"}
                     next_status = now + 1

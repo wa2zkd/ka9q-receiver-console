@@ -16,11 +16,13 @@ OUTPUT_SSRC, OUTPUT_SAMPRATE, RADIO_FREQUENCY = 18, 20, 33
 INPUT_SAMPRATE, FIRST_LO_FREQUENCY, FE_LOW_EDGE, FE_HIGH_EDGE = 10, 34, 100, 101
 SHIFT_FREQUENCY, LOW_EDGE, HIGH_EDGE, DEMOD_TYPE = 36, 39, 40, 48
 BASEBAND_POWER, NOISE_DENSITY = 46, 47
+OUTPUT_CHANNELS, RTP_PT, OUTPUT_ENCODING = 49, 105, 107
 AGC_ENABLE, HEADROOM, AGC_HANGTIME, AGC_RECOVERY_RATE, AGC_THRESHOLD, GAIN = 62, 63, 64, 65, 67, 68
 PRESET, RESOLUTION_BW, BIN_COUNT, BIN_DATA = 85, 93, 94, 96
 SPECTRUM_STEP, LIFETIME = 115, 117
 LINEAR_DEMOD, FM_DEMOD, WFM_DEMOD, SPECT_DEMOD, SPECT2_DEMOD = 0, 1, 2, 3, 4
 IDLE_DEMOD = 5
+S16BE = 2  # KA9Q's enum encoding in src/rtp.h
 BIN_HZ = 25
 BIN_TOTAL = 400
 SPECTRUM_LEASE = 100  # About two seconds at the normal 20 ms radio block size.
@@ -148,6 +150,17 @@ def passband(fields, frequency, mode, linked=False):
     return {"lowHz": low, "highHz": high, "shiftHz": shift or 0, "sampleRate": rate}
 
 
+def broadcast_pcm_format(fields, frequency):
+    if (floating(fields, RADIO_FREQUENCY, "!d") != frequency or integer(fields, DEMOD_TYPE) != WFM_DEMOD
+            or integer(fields, OUTPUT_SAMPRATE) != 48000 or integer(fields, OUTPUT_ENCODING) != S16BE):
+        return None
+    payload_type = integer(fields, RTP_PT)
+    channels = integer(fields, OUTPUT_CHANNELS)
+    if payload_type is not None and 0 <= payload_type <= 127 and channels in (1, 2):
+        return payload_type, channels
+    return None
+
+
 def meter_status(fields, band):
     """Match ka9q-web's meter inputs using radiod's dB and dB/Hz status."""
     power = floating(fields, BASEBAND_POWER)
@@ -233,6 +246,9 @@ class RadioSpectrum:
         finally:
             self.slots.put_nowait(spectrum_ssrc)
 
+    def broadcast_audio_format(self, frequency, audio_ssrc):
+        return self.poll(frequency, "wfm", audio_ssrc, None, False).get("pcmFormat")
+
     def set_agc(self, frequency, mode, audio_ssrc, settings):
         try:
             actual = self.poll(frequency, mode, audio_ssrc, None, False, agc=settings)["agc"]
@@ -253,7 +269,7 @@ class RadioSpectrum:
         group = (address, STATUS_PORT)
         spectrum_tag = secrets.randbits(32)
         audio_tag = secrets.randbits(32)
-        powers = band = confirmed_agc = meter = None
+        powers = band = confirmed_agc = meter = pcm_format = None
         bin_hz = spectrum_bin_hz(mode)
         include_spectrum = spectrum_ssrc is not None
         discover = False
@@ -314,6 +330,8 @@ class RadioSpectrum:
                         retries -= 1
                         sender.sendto(spectrum_command, group)
                 elif not linked and ssrc == audio_ssrc and tag == audio_tag:
+                    if mode == "wfm":
+                        pcm_format = broadcast_pcm_format(fields, frequency)
                     matched_band = passband(fields, frequency, mode)
                     if matched_band:
                         band = matched_band
@@ -330,5 +348,8 @@ class RadioSpectrum:
                             meter = meter_status(fields, band)
         if include_spectrum and powers is None:
             raise RuntimeError("Waiting for live spectrum from the radio.")
-        return {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers,
-                "passband": band, "agc": confirmed_agc, "meter": meter}
+        result = {"centerHz": frequency, "mode": mode, "binHz": bin_hz, "powers": powers,
+                  "passband": band, "agc": confirmed_agc, "meter": meter}
+        if pcm_format is not None:
+            result["pcmFormat"] = pcm_format
+        return result

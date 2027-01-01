@@ -6,12 +6,13 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 
 from console import ConsoleServer, MONITOR_GROUP, Receiver
-from wan_access import WanProxy, load_wan_access, write_credentials
+from wan_access import WanListenerSlot, WanProxy, load_wan_access, write_credentials
 
 
 class WanAccessTests(unittest.TestCase):
@@ -96,6 +97,54 @@ class WanAccessTests(unittest.TestCase):
         self.assertEqual(self.request(port, "/api/channels/1", headers=headers, payload=edit)[0], 403)
         self.assertEqual(self.request(port, "/api/channels/1", source=source, headers=headers,
                                       payload=dict(edit, source="radio:HFDL"))[0], 403)
+
+    def test_single_wan_listener_can_play_both_radios_and_releases_its_slot(self):
+        proxy_ip = ipaddress.IPv4Address("127.0.0.2")
+        subnet = (ipaddress.IPv4Network("127.0.0.0/8"),)
+        public = "www.example.net:8443"
+        fobos = Receiver({"radio": "fobos.local"}, self.work / "fobos.json", demo=True)
+        slot = WanListenerSlot()
+        port = self.start_server(wan_proxy=WanProxy(proxy_ip, (public,), subnet), wan_listener=slot,
+                                 lan_access_networks=subnet, secondary=fobos)
+        self.addCleanup(fobos.done.set)
+        self.addCleanup(self.receiver.done.set)
+        source = (str(proxy_ip), 0)
+        browser_a = {"Host": public, "X-KA9Q-Listener": "1" * 32}
+        browser_b = {"Host": public, "X-KA9Q-Listener": "2" * 32}
+        self.assertFalse(json.loads(self.request(port, "/api/status")[2])["wanListenerLimited"])
+        self.assertTrue(json.loads(self.request(port, "/api/status", source=source,
+                                               headers=browser_b)[2])["wanListenerLimited"])
+
+        def audio_connection(path, peer=None, headers=None):
+            client = HTTPConnection("127.0.0.1", port, timeout=3, source_address=peer)
+            client.request("GET", path, headers=headers or {})
+            response = client.getresponse()
+            return client, response
+
+        streams = [
+            audio_connection("/api/audio", source, browser_a),
+            audio_connection("/secondary/api/audio", source, browser_a),
+            audio_connection("/api/audio"),
+        ]
+        try:
+            self.assertEqual([response.status for _, response in streams], [200, 200, 200])
+            self.assertEqual(self.request(port, "/api/audio", source=source, headers=browser_b)[0], 409)
+            self.assertEqual(self.request(port, "/api/decoder/freedv/1", source=source, payload={},
+                                          headers=dict(browser_b, Origin=f"https://{public}"))[0], 409)
+        finally:
+            for client, response in streams:
+                response.close()
+                client.close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            client, response = audio_connection("/api/audio", source, browser_b)
+            status = response.status
+            response.close()
+            client.close()
+            if status == 200:
+                break
+            time.sleep(0.1)
+        self.assertEqual(status, 200)
 
     @unittest.skipUnless(shutil.which("openssl"), "OpenSSL is needed to create a test certificate.")
     def test_wan_https_requires_credentials_on_the_page_and_apis(self):

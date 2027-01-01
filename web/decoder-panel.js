@@ -4,11 +4,12 @@ const DECODER_NAMES = {cw: "CW", hfdl: "HFDL", freedv: "FreeDV"};
 const CW_DECODE_MODES = new Set(["usb", "lsb", "cwu", "cwl"]);
 
 class ChannelDecoderPanel {
-  constructor(panel, channel, target, applyMix, api = "/api") {
+  constructor(panel, channel, target, applyMix, api = "/api", audioHeaders = () => ({})) {
     this.channel = channel;
     this.target = target;
     this.applyMix = applyMix;
     this.api = api;
+    this.audioHeaders = audioHeaders;
     const find = selector => panel.querySelector(selector);
     this.buttons = [...panel.querySelectorAll("[data-decoder]")];
     this.status = find(".decoder-status");
@@ -26,6 +27,7 @@ class ChannelDecoderPanel {
     this.clear = find(".decoder-clear");
     this.messages = {cw: "", hfdl: ""};
     this.mode = null;
+    this.sideband = "usb";
     this.filter = [800, 2200];
     this.key = "";
     for (const button of this.buttons) button.addEventListener("click", () => this.toggle(button.dataset.decoder));
@@ -34,8 +36,9 @@ class ChannelDecoderPanel {
     this.freedvOptions.addEventListener("submit", event => {
       event.preventDefault();
       const [low, high] = this.edges.map(edge => edge.valueAsNumber);
-      if (!(low >= 0 && low < high && high <= 4000)) {
-        this.status.textContent = "Choose ordered FreeDV edges from 0 to 4000 Hz.";
+      if (!Number.isInteger(low) || !Number.isInteger(high) || low >= high ||
+          this.edges.some(edge => !edge.validity.valid)) {
+        this.status.textContent = "Enter two ordered whole-number edges in the FreeDV sideband.";
         return;
       }
       if (this.filter[0] !== low || this.filter[1] !== high) {
@@ -112,7 +115,7 @@ class ChannelDecoderPanel {
   sync() {
     const tuning = this.target();
     const tips = {cw: "Decode Morse tones from this channel’s audio in USB, LSB, CW-U, or CW-L.", hfdl: "Decode HFDL from a private I/Q stream.",
-      freedv: "Decode FreeDV RADE V2 from a private USB stream."};
+      freedv: "Decode FreeDV RADE V2 on this channel’s USB or LSB sideband. Other modes use USB."};
     for (const button of this.buttons) {
       const mode = button.dataset.decoder;
       const active = mode === this.mode;
@@ -137,7 +140,8 @@ class ChannelDecoderPanel {
       if (!tuning.audio) this.resetCw();
       this.cwStatus(tuning);
     } else {
-      const key = JSON.stringify([this.mode, tuning.source, tuning.hz, this.filter]);
+      if (this.mode === "freedv") this.syncSideband(tuning.mode === "lsb" ? "lsb" : "usb");
+      const key = JSON.stringify([this.mode, tuning.source, tuning.hz, this.mode === "freedv" ? this.filter : null]);
       if (this.key === key) return;
       // Restart the private stream on retune. Retain the user's Listen selection.
       this.request?.abort();
@@ -149,6 +153,19 @@ class ChannelDecoderPanel {
       this.listen.disabled = this.mode !== "freedv";
       void this.readNative(controller, this.mode, tuning.source);
     }
+  }
+
+  syncSideband(sideband) {
+    if (sideband === this.sideband) return;
+    this.sideband = sideband;
+    this.filter = [-this.filter[1], -this.filter[0]];
+    const [min, max] = sideband === "lsb" ? [-4000, 0] : [0, 4000];
+    this.edges.forEach((edge, index) => {
+      edge.min = min;
+      edge.max = max;
+      edge.inputMode = sideband === "lsb" ? "text" : "numeric";
+      edge.value = this.filter[index];
+    });
   }
 
   updateTranscript() {
@@ -211,7 +228,9 @@ class ChannelDecoderPanel {
   }
 
   async readNative(controller, mode, source) {
-    this.status.textContent = `Starting ${DECODER_NAMES[mode]}…`;
+    const sideband = this.sideband.toUpperCase();
+    this.status.textContent = mode === "freedv" ? `Starting FreeDV ${sideband}…` : `Starting ${DECODER_NAMES[mode]}…`;
+    let retuned = false;
     try {
       const query = new URLSearchParams({source});
       if (mode === "freedv") {
@@ -219,7 +238,7 @@ class ChannelDecoderPanel {
         query.set("high", this.filter[1]);
       }
       const response = await fetch(`${this.api}/decoder/${mode}/${this.channel}?${query}`, {
-        method: "POST", signal: controller.signal,
+        method: "POST", signal: controller.signal, headers: mode === "freedv" ? this.audioHeaders() : {},
       });
       if (!response.ok || !response.body) throw new Error((await response.json()).error || "Decoder unavailable.");
       const input = response.body.getReader();
@@ -233,10 +252,17 @@ class ChannelDecoderPanel {
         for (const line of lines) {
           const event = JSON.parse(line);
           if (event.type === "error") throw new Error(event.text);
+          if (event.type === "retuned") {
+            retuned = true;
+            this.clearAudioQueue();
+            this.signal.textContent = "";
+            this.status.textContent = "Waiting for the updated channel tuning…";
+            return;
+          }
           if (event.type === "status") this.status.textContent = event.text;
           if (event.type === "text") this.append(event.text, mode);
           if (event.type === "signal") {
-            const status = event.sync ? "In sync · RADE V2" : "Searching for RADE V2…";
+            const status = event.sync ? `In sync · RADE V2 ${sideband}` : `Searching for RADE V2 · ${sideband}…`;
             const signal = event.sync ? `${event.snr.toFixed(1)} dB SNR · ${event.offset.toFixed(1)} Hz offset` : "";
             if (this.status.textContent !== status) this.status.textContent = status;
             if (this.signal.textContent !== signal) this.signal.textContent = signal;
@@ -251,8 +277,8 @@ class ChannelDecoderPanel {
       controller.abort();
       if (controller === this.request) {
         this.request = null;
-        this.listen.disabled = true;
-        this.stopAudio();
+        this.listen.disabled = !retuned || !this.audio;
+        if (!retuned) this.stopAudio();
       }
     }
   }

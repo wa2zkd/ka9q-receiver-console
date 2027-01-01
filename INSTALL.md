@@ -44,11 +44,11 @@ Set a display name for the primary receiver and add a `secondary_receiver` objec
 
 Restart the console. The Fobos manual tuners appear alongside the primary list. The console asks radiod for a separate PCM stream for each tuned slot. Manual WFM channels in the 88–108 MHz broadcast band use 48 kHz stereo when radiod detects a stereo pilot, with mono playback otherwise. The second radio's presets are saved in a separate file beside the primary channel bank. Tune only within the frequencies covered by that radiod instance.
 
-### One Fobos band tuner at 20 MS/s
+### Fobos band bank at 20 MS/s
 
-To use one channel with a Band dropdown, set `"fobos_band_tuner": true` inside `secondary_receiver`, remove any `fobos_presets` entry, and restart the console. The Fobos radiod configuration must use its tunable RF input at `samprate = 20000000`. Include `am`, `nfm`, and `wfm` in the receiver's modes.
+To use six channels with a shared Band dropdown, set `"fobos_band_tuner": true` inside `secondary_receiver`, remove any `fobos_presets` entry, and restart the console. The Fobos radiod configuration must use its tunable RF input at `samprate = 20000000`. Include `am`, `nfm`, and `wfm` in the receiver's modes.
 
-The **Band** dropdown replaces the channel name and offers U.S. FM broadcast, NOAA Weather Radio, VHF airband, and the 6 m, 2 m, 1.25 m, 70 cm, 33 cm, and 23 cm amateur bands. Wide bands have sub-bands. Choose a band, enter the frequency in MHz, select the mode, and press **Tune**. For example, enter `121.5` and select **AM** to listen on 121.5 MHz. The single Fobos tuner stays above the scrolling channel list while radiod reports the receiver. Its band is shared by LAN and signed-in WAN listeners. Additional Fobos slots are hidden and their saved channel settings are kept in the channel bank file.
+The **Band** dropdown offers U.S. FM broadcast, NOAA Weather Radio, VHF airband, and the 6 m, 2 m, 1.25 m, 70 cm, 33 cm, and 23 cm amateur bands. Wide bands have sub-bands. Choose a band, then enter the frequency in MHz, select the mode, and press **Tune** on any of the six channels. For example, enter `121.5` and select **AM** to listen on 121.5 MHz. The Fubos section stays above the scrolling channel list while radiod reports the receiver. Its band is shared by all listeners. Changing bands puts tuned channels outside the new window on standby and keeps their saved frequencies and modes. The first six saved slots appear in this panel and any additional slots are kept in the channel bank file.
 
 ### Custom Fobos RF presets at 20 MS/s
 
@@ -168,6 +168,8 @@ Listen 8443 https
 ```
 
 Enable Apache's `ssl`, `proxy`, `proxy_http`, `headers`, `auth_basic`, and `authn_file` modules and the new site. Run `sudo apache2ctl configtest` before reloading Apache. Forward the router's public TCP port to port `8443` on **Apache**, and remove any old public forwards to the console's HTTP ports. See the [Apache reverse proxy guide](https://httpd.apache.org/docs/2.4/howto/reverse_proxy.html) and [authentication guide](https://httpd.apache.org/docs/2.4/howto/auth.html).
+
+With either WAN setup, set `"wan_single_listener": true` in the console configuration to allow one WAN browser to stream audio at a time. The same browser can listen to both radios. The slot opens when that browser stops its audio streams and any open FreeDV decoder. Other signed-in WAN browsers can view the console while they wait. LAN audio does not use this slot.
 
 ## Make HFDL or another group read-only
 

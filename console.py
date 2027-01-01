@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, closing, nullcontext, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 from decoders import DecoderStream, FREEDV_EDGES, decoder_available, decoder_programs, freedv_edges
 from groups import read_groups
 from spectrum import BIN_TOTAL, RadioSpectrum, spectrum_bin_hz
-from wan_access import CHALLENGE, load_wan_access, load_wan_proxy
+from wan_access import CHALLENGE, WanListenerSlot, load_wan_access, load_wan_proxy
 
 WEB = Path(__file__).resolve().parent / "web"
 MODES = {"usb": 12000, "lsb": 12000, "am": 12000, "sam": 12000,
@@ -66,13 +66,14 @@ AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0)
               "hang": (0, 60), "recovery": (0, 120)}
 STARTERS = (8912, 11387, 13276, 17919, 21931)
 SLOTS = 16
+FOBOS_SLOTS = 6
 MONITOR_GROUP = "radio:MONITOR"
 LIFETIME = 1200
 HEADER = struct.Struct("!BHH")
 PCM_HEADER = struct.Struct("!BHHB")
 GROUP_HEADER = struct.Struct("!IHH")
-RTP_WFM_MONO, RTP_WFM_STEREO = 112, 113  # KA9Q's fixed 48 kHz L16 payload types
 STEREO_STATUS_TIMEOUT = 1.0
+PCM_FORMAT_RETRY = 0.4
 WIDE_SIDEBANDS = (-5000, 5000)
 CSV_AGC_FIELDS = {"agc_gain_db": "gain", "agc_headroom_dbfs": "headroom", "agc_threshold_db": "threshold",
                   "agc_hang_seconds": "hang", "agc_recovery_db_per_second": "recovery"}
@@ -254,12 +255,12 @@ def broadcast_stereo(index, hz, mode):
     return index < SLOTS and mode == "wfm" and 88_000_000 <= hz <= 108_000_000
 
 
-def broadcast_pcm(payload_type, pcm):
-    """Convert KA9Q's fixed 48 kHz L16 RTP types to stereo little-endian PCM."""
-    if payload_type not in (RTP_WFM_MONO, RTP_WFM_STEREO) or (payload_type == RTP_WFM_STEREO and len(pcm) % 4):
+def broadcast_pcm(channels, pcm):
+    """Convert 48 kHz L16 RTP audio to stereo little-endian PCM."""
+    if channels not in (1, 2) or len(pcm) % (2 * channels):
         return None
     samples = array.array("h", pcm)
-    if payload_type == RTP_WFM_MONO:
+    if channels == 1:
         # Preserve the stereo stream format through radiod's mono pilot fallback.
         duplicated = array.array("h", [0]) * (2 * len(samples))
         duplicated[::2] = samples
@@ -360,10 +361,14 @@ class Receiver:
             starters = [initial_hz]
         self.bank = [{"id": i + 1, "hz": starters[i] if i < len(starters) else None,
                       "mode": initial_mode, "active": False, "snr": None, "updated": None}
-                     for i in range(1 if self.fobos_band_tuner else SLOTS)]
+                     for i in range(FOBOS_SLOTS if self.fobos_band_tuner else SLOTS)]
         self.monitor = [] if self.fobos_band_tuner else [dict(row, hz=None) for row in self.bank]
         self.tuners = self.bank + self.monitor
         self.stereo_seen = [-math.inf] * len(self.tuners)
+        self.pcm_formats = [{} for _ in self.tuners]
+        self.pcm_requests = queue.Queue(len(self.bank))
+        self.pcm_pending = set()
+        self.pcm_retry_at = [-math.inf] * len(self.tuners)
         if demo and presets:
             self.fobos_frontend = ((limits[0] + limits[1]) / 2, FOBOS_INPUT_RATE, -9_400_000, 9_400_000)
         self.hidden_presets = []
@@ -409,6 +414,8 @@ class Receiver:
                 raise
             threading.Thread(target=self.receive, daemon=True).start()
             threading.Thread(target=self.renew, daemon=True).start()
+            if "wfm" in self.modes:
+                threading.Thread(target=self.watch_pcm_formats, daemon=True).start()
             if presets:
                 threading.Thread(target=self.watch_fobos, daemon=True).start()
 
@@ -585,12 +592,12 @@ class Receiver:
                     raise
                 for index in indices:
                     self.last_command[index] = 0.0
-                    self.stereo_seen[index] = -math.inf
+                    self.clear_pcm_format(index)
                 return {"imported": sorted(channels), "rows": [dict(row) for row in (self.monitor if monitor else self.bank)]}
 
     def rename_channel(self, source, channel, name):
         if self.fobos_band_tuner:
-            raise ValueError("The Fobos channel uses a Band selector.")
+            raise ValueError("Fobos band channels are identified by slot number.")
         if not isinstance(source, str) or type(channel) is not int or not isinstance(name, str):
             raise ValueError("Expected a channel name and source.")
         name = name.strip()
@@ -681,7 +688,7 @@ class Receiver:
             with self.lock:
                 row = self.tuners[index]
                 previous = dict(row)
-                self.stereo_seen[index] = -math.inf
+                self.clear_pcm_format(index)
                 row.update(active=False, snr=None, updated=None)
                 edges = row.get("passbandOverride") if row["mode"] == mode else None
                 original = row.get("sidebandOriginal") if edges is not None else None
@@ -882,7 +889,7 @@ class Receiver:
                 group = next((item for item in self.groups if item["id"] == source), None)
                 if not group or not 0 <= index < len(group["streams"]):
                     raise ValueError("This channel is unavailable.")
-                if source == MONITOR_GROUP and index < SLOTS and self.monitor[index]["hz"] is not None:
+                if source == MONITOR_GROUP and index < len(self.monitor) and self.monitor[index]["hz"] is not None:
                     row = self.monitor[index]
                     audio_ssrc, linked = self.ssrc_base + SLOTS + index, False
                 else:
@@ -908,15 +915,16 @@ class Receiver:
     def decoder_target(self, kind, channel, source):
         if source.startswith("extra:"):
             raise ValueError("Native decoding requires a channel on this radiod receiver.")
-        hz = self.spectrum_target(channel, source, for_decoder=True)[0]
+        hz, mode, _, _ = self.spectrum_target(channel, source, for_decoder=True)
         minimum = 1_000_000 if kind == "hfdl" else 100_000
         if not minimum <= hz <= 30_000_000:
             raise ValueError(f"Tune between {minimum // 1000} and 30,000 kHz for this decoder.")
-        return hz
+        sideband = "lsb" if mode == "lsb" else "usb"
+        return hz, "iq" if kind == "hfdl" else sideband
 
     def release(self, index):
         with self.slot_locks[index], self.lock:
-            self.stereo_seen[index] = -math.inf
+            self.clear_pcm_format(index)
             self.bank[index].update(active=False, snr=None, updated=None)
             self.bank[index].pop("sidebandOriginal", None)
             return dict(self.bank[index])
@@ -948,6 +956,8 @@ class Receiver:
                             except RuntimeError:
                                 apply = True
                         if apply:
+                            with self.lock:
+                                self.clear_pcm_format(index)
                             snr, original = self.apply_tuning(index, hz, mode, row.get("passbandOverride"), original)
                         with self.lock:
                             row.update(snr=snr, updated=time.time())
@@ -960,6 +970,37 @@ class Receiver:
                         row.update(snr=None, updated=None)
                 finally:
                     self.slot_locks[index].release()
+
+    def clear_pcm_format(self, index):
+        self.stereo_seen[index] = -math.inf
+        self.pcm_formats[index] = {}
+        self.pcm_retry_at[index] = -math.inf
+
+    def watch_pcm_formats(self):
+        while not self.done.is_set():
+            try:
+                index, hz, requested_type, formats = self.pcm_requests.get(timeout=0.4)
+            except queue.Empty:
+                continue
+            try:
+                with self.slot_locks[index]:
+                    with self.lock:
+                        row = self.tuners[index]
+                        if self.pcm_formats[index] is not formats or not row["active"]:
+                            continue
+                    actual = self.spectrum.broadcast_audio_format(hz, self.ssrc_base + index)
+                    with self.lock:
+                        if actual is not None:
+                            payload_type, channels = actual
+                            formats[payload_type] = channels
+                        if actual is None or payload_type != requested_type:
+                            self.pcm_retry_at[index] = time.monotonic() + PCM_FORMAT_RETRY
+            except (OSError, RuntimeError):
+                with self.lock:
+                    self.pcm_retry_at[index] = time.monotonic() + PCM_FORMAT_RETRY
+            finally:
+                with self.lock:
+                    self.pcm_pending.discard(index)
 
     def receive(self):
         previous = [None] * len(self.tuners)
@@ -991,10 +1032,16 @@ class Receiver:
                     continue
                 stereo = broadcast_stereo(index, row["hz"], row["mode"])
                 if stereo:
-                    if payload_type == RTP_WFM_STEREO and len(pcm) % 4 == 0:
-                        self.stereo_seen[index] = now
-                    elif payload_type == RTP_WFM_MONO:
-                        self.stereo_seen[index] = -math.inf
+                    formats = self.pcm_formats[index]
+                    channels = formats.get(payload_type)
+                    if channels is None:
+                        if index not in self.pcm_pending and now >= self.pcm_retry_at[index]:
+                            self.pcm_pending.add(index)
+                            self.pcm_requests.put_nowait((index, row["hz"], payload_type, formats))
+                        continue
+                    if len(pcm) % (2 * channels):
+                        continue
+                    self.stereo_seen[index] = now if channels == 2 else -math.inf
                 monitor = index >= SLOTS
                 clients = tuple(self.monitor_clients if monitor else self.clients)
                 if not clients:
@@ -1002,7 +1049,7 @@ class Receiver:
                 rate = row.get("sampleRate", MODES[row["mode"]])
                 tuning = (row["hz"], row["mode"], rate)
             channel = index % SLOTS + 1
-            if stereo and (pcm := broadcast_pcm(payload_type, pcm)) is None:
+            if stereo and (pcm := broadcast_pcm(channels, pcm)) is None:
                 continue
             block = (channel, tuning, pcm) if monitor else (channel, rate, 2 if stereo else 1, pcm)
             for client in clients:
@@ -1084,6 +1131,32 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
+    def wan_listener_slot(self):
+        proxy = self.server.wan_proxy
+        if self.server.wan_access is not None or (proxy is not None and self.headers.get("Host") in proxy.hosts):
+            return self.server.wan_listener
+        return None
+
+    @contextmanager
+    def listener_access(self):
+        slot = self.wan_listener_slot()
+        if slot is None:
+            yield True
+            return
+        headers = self.headers.get_all("X-KA9Q-Listener", [])
+        if len(headers) != 1 or not re.fullmatch(r"[0-9a-f]{32}", headers[0]):
+            self.respond({"error": "Refresh the receiver console before starting WAN audio."}, 400)
+            yield False
+            return
+        if not slot.acquire(headers[0]):
+            self.respond({"error": "Another WAN listener is already listening. Try again when they disconnect."}, 409)
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            slot.release()
+
     def receiver_path(self, path):
         self.receiver = self.server.receiver
         if path.startswith("/secondary/api/"):
@@ -1104,6 +1177,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             can_edit_monitor = self.can_edit_monitor()
             status = self.receiver.status(can_edit_monitor)
+            status["wanListenerLimited"] = self.wan_listener_slot() is not None
             if self.receiver is self.server.receiver and self.server.secondary:
                 status["secondary"] = self.server.secondary.status(can_edit_monitor)
             self.respond(status)
@@ -1116,13 +1190,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send(content.encode("utf-8"), "text/csv; charset=utf-8")
         elif path == "/api/audio":
-            query = parse_qs(request.query)
-            group_id = query.get("group", [None])[0]
-            if group_id is None:
-                self.audio(stereo=query.get("format", [""])[0] == "2")
-            else:
-                full_group = query.get("layout", [""])[0] == "full"
-                self.group_audio(group_id, None if full_group else query.get("page", ["0"])[0])
+            with self.listener_access() as allowed:
+                if allowed:
+                    query = parse_qs(request.query)
+                    group_id = query.get("group", [None])[0]
+                    if group_id is None:
+                        self.audio(stereo=query.get("format", [""])[0] == "2")
+                    else:
+                        full_group = query.get("layout", [""])[0] == "full"
+                        self.group_audio(group_id, None if full_group else query.get("page", ["0"])[0])
         elif match := re.fullmatch(r"/api/spectrum/([1-9]\d{0,5})", path):
             query = parse_qs(request.query)
             source = query.get("source", [""])[0]
@@ -1171,7 +1247,10 @@ class Handler(BaseHTTPRequestHandler):
         if path is None:
             return
         if match := re.fullmatch(r"/api/decoder/(hfdl|freedv)/([1-9]\d{0,5})", path):
-            self.decoder_audio(match[1], int(match[2]), parse_qs(request.query))
+            access = self.listener_access() if match[1] == "freedv" else nullcontext(True)
+            with access as allowed:
+                if allowed:
+                    self.decoder_audio(match[1], int(match[2]), parse_qs(request.query))
             return
         if path == "/api/channels.csv":
             self.import_channels_csv(parse_qs(request.query).get("source", [""])[0])
@@ -1279,9 +1358,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         source = query.get("source", [""])[0]
         try:
-            hz = receiver.decoder_target(kind, channel, source)
-            edges = freedv_edges(query.get("low", [str(FREEDV_EDGES[0])])[0],
-                                 query.get("high", [str(FREEDV_EDGES[1])])[0])
+            hz, mode = receiver.decoder_target(kind, channel, source)
+            edges = None
+            if kind == "freedv":
+                low, high = FREEDV_EDGES[mode]
+                edges = freedv_edges(query.get("low", [str(low)])[0], query.get("high", [str(high)])[0], mode)
         except ValueError as exc:
             self.respond({"error": str(exc)}, 400)
             return
@@ -1294,14 +1375,14 @@ class Handler(BaseHTTPRequestHandler):
 
         def still_tuned():
             try:
-                return receiver.decoder_target(kind, channel, source) == hz
+                return receiver.decoder_target(kind, channel, source) == (hz, mode)
             except (ValueError, RuntimeError):
                 return False
 
         def emit(event):
             self.wfile.write(json.dumps(event, allow_nan=False).encode() + b"\n")
 
-        stream = DecoderStream(receiver.config, kind, program, hz, edges)
+        stream = DecoderStream(receiver.config, kind, program, hz, mode, edges)
         try:
             self.close_connection = True
             self.connection.settimeout(4)
@@ -1475,7 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class ConsoleServer(ThreadingHTTPServer):
     def __init__(self, address, receiver, hosts, group_slots, lan_monitor_network=None, secondary=None,
-                 lan_access_networks=None, wan_access=None, wan_proxy=None):
+                 lan_access_networks=None, wan_access=None, wan_proxy=None, wan_listener=None):
         self.receiver = receiver
         self.secondary = secondary
         self.hosts = set(hosts)
@@ -1484,6 +1565,7 @@ class ConsoleServer(ThreadingHTTPServer):
         self.lan_access_networks = lan_access_networks
         self.wan_access = wan_access
         self.wan_proxy = wan_proxy
+        self.wan_listener = wan_listener
         super().__init__(address, Handler)
 
     def get_request(self):
@@ -1516,6 +1598,10 @@ def main():
     wan = load_wan_access(config.get("wan_access"), config_path.parent, (config["port"], monitor_port))
     proxy = load_wan_proxy(config.get("wan_proxy"))
     protected_access = wan or proxy
+    single_listener = config.get("wan_single_listener", False)
+    if type(single_listener) is not bool or (single_listener and protected_access is None):
+        raise ValueError("Set wan_single_listener to true only with wan_access or wan_proxy configured.")
+    wan_listener = WanListenerSlot() if single_listener else None
     receiver = Receiver(config, Path(config["state_file"]), demo=args.demo)
     secondary = None
     if (extra := config.get("secondary_receiver")) is not None:
@@ -1538,7 +1624,7 @@ def main():
         server = stack.enter_context(ConsoleServer((config["bind"], config["port"]), receiver,
                                                    config["allowed_hosts"], group_slots, secondary=secondary,
                                                    lan_access_networks=protected_access.lan_networks if protected_access else None,
-                                                   wan_proxy=proxy))
+                                                   wan_proxy=proxy, wan_listener=wan_listener))
         additional_servers = []
         if receiver.monitor_lan is not None:
             interface, port = receiver.monitor_lan
@@ -1549,7 +1635,8 @@ def main():
             additional_servers.append((lan_server, f"MONITOR LAN tuning at http://{lan_host}"))
         if wan:
             wan_server = stack.enter_context(ConsoleServer(wan.address, receiver, wan.hosts, group_slots,
-                                                           secondary=secondary, wan_access=wan))
+                                                           secondary=secondary, wan_access=wan,
+                                                           wan_listener=wan_listener))
             additional_servers.append((wan_server, f"WAN sign-in over HTTPS on port {wan.address[1]}."))
 
         def stop_servers():

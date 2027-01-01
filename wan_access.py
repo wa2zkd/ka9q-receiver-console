@@ -122,6 +122,29 @@ class WanProxy(NamedTuple):
     allow_monitor_tuning: bool = False
 
 
+class WanListenerSlot:
+    """Let one browser hold all its audio streams under one WAN listener slot."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.browser = None
+        self.streams = 0
+
+    def acquire(self, browser):
+        with self.lock:
+            if self.browser is not None and self.browser != browser:
+                return False
+            self.browser = browser
+            self.streams += 1
+            return True
+
+    def release(self):
+        with self.lock:
+            self.streams -= 1
+            if not self.streams:
+                self.browser = None
+
+
 def wan_network_settings(options, label):
     hosts = options.get("allowed_hosts")
     if not isinstance(hosts, list) or not hosts or any(

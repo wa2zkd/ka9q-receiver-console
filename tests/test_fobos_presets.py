@@ -63,11 +63,11 @@ class FobosPresetTests(unittest.TestCase):
         self.assertNotIn(INPUT_SAMPRATE, fields)
         self.assertNotIn(OUTPUT_SAMPRATE, fields)
 
-    def test_single_band_tuner_keeps_full_band_coverage_with_20_msps(self):
+    def test_band_bank_keeps_full_band_coverage_with_20_msps(self):
         config = {"radio": "fobos.local", "radiod_config": None, "modes": ["am", "nfm", "wfm"],
                   "frequency_limits_hz": [92_000_000, 108_000_000], "fobos_band_tuner": True}
         radio = Receiver(config, self.fobos.state_file, demo=True)
-        self.assertEqual(len(radio.status()["channels"]), 1)
+        self.assertEqual(len(radio.status()["channels"]), 6)
         self.assertEqual(radio.monitor_channel_count(), 0)
         self.assertTrue(radio.status()["fobosFrontend"]["connected"])
         with patch.object(radio, "demo", False):
@@ -80,9 +80,14 @@ class FobosPresetTests(unittest.TestCase):
                 self.assertEqual(state["fobosFrontend"]["sampleRate"], 20_000_000)
                 self.assertEqual(state["fobosFrontend"]["bands"][name], mode)
         radio.set_fobos_preset("Air 118–134")
-        self.assertTrue(radio.tune(0, 121_500_000, "am")["active"])
+        for index in range(6):
+            self.assertTrue(radio.tune(index, 121_500_000 + index * 25_000, "am")["active"])
+        radio.release(1)
+        self.assertEqual([row["active"] for row in radio.status()["channels"]],
+                         [True, False, True, True, True, True])
         new_state = radio.set_fobos_preset("NWS 162.400–162.550")
-        self.assertFalse(new_state["channels"][0]["active"])
+        self.assertFalse(any(row["active"] for row in new_state["channels"]))
+        self.assertEqual(new_state["channels"][5]["hz"], 121_625_000)
         with self.assertRaises(ValueError):
             radio.frequency_hz("121500")
         self.assertTrue(radio.tune(0, 162_550_000, "nfm")["active"])

@@ -14,7 +14,9 @@ In **MONITOR**, edit a channel's frequency or mode and press **Tune & save**. Th
 
 Use the **Name** box beside the SNR reading to add a label of up to 10 characters. Press Enter or click away to save. Clear the box to remove the name. Names are shared across browsers and saved on the receiver for each source and channel number.
 
-Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**, and **Pan** are per slot. Master volume controls the whole stereo mix. **Release** immediately removes a manual tuner from the mix and lets the short radio lease expire. Frequency and mode presets are saved on the receiver. Playback settings are saved in each browser.
+Press **Start audio** in your listening browser. **Mute**, **Solo**, **Volume**, and **Pan** are per slot. Master volume controls the whole stereo mix. **Mute all** silences playback until you press it again and keeps the individual channel settings. **Release** immediately removes a manual tuner from the mix and lets the short radio lease expire. Frequency and mode presets are saved on the receiver. Playback settings are saved in each browser.
+
+Each channel has left and right audio peak meters that follow its volume and pan controls. A centered mono channel shows the same level on both bars.
 
 The channel volume slider has marks at 25% intervals. The pan bar is solid at center and fades toward the quieter side as you move the slider.
 
@@ -40,7 +42,7 @@ Open **More → Decoders** on a channel. Select the same decoder again to stop i
 
 - **CW** decodes Morse tones from the channel’s audio in USB, LSB, CW-U, and CW-L after **Start audio**. The pitch defaults to the receiver’s shift in CW-U and CW-L and to 500 Hz in USB and LSB. Use **Pitch** for tones farther away. **Auto pitch** follows a nearby tone and shows the estimated speed.
 - **HFDL** runs `dumphfdl` on the host and reads a private 12 kHz I/Q stream. It can decode with browser audio stopped.
-- **FreeDV** uses the RADE V2 receiver on private 8 kHz USB audio. Its filter starts at 800–2,200 Hz. **Apply edges** changes that private filter and restarts reception. **Listen** plays decoded speech through the channel’s volume, pan, mute, and solo settings.
+- **FreeDV** uses the RADE V2 receiver on a private 8 kHz stream that follows the channel’s confirmed USB or LSB mode. Other receive modes use USB for the decoder. The default filter is +800 to +2,200 Hz in USB and −2,200 to −800 Hz in LSB. **Apply edges** adjusts the private filter. Retuning keeps the applied edges, and switching sidebands mirrors them. **Listen** plays decoded speech through the channel’s volume, pan, mute, and solo settings.
 
 See [reusing the installed ka9q-web HFDL and FreeDV engines](INSTALL.md#optional-decoder-engines).
 
@@ -50,7 +52,11 @@ In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 
 
 With a [second radiod configured](INSTALL.md#add-a-second-receiver) for a receiver such as a Fobos, the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. The Source toolbar shows the configured tuning range for each radio. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
 
-The [single Fobos band tuner](INSTALL.md#one-fobos-band-tuner-at-20-mss) sits above the scrolling list when the receiver is connected. Its **Band** dropdown covers FM broadcast, NOAA Weather Radio, VHF airband, and the U.S. amateur bands from 6 m through 23 cm. Choose a band and enter the frequency in MHz. While listening to broadcast WFM, the mode control lights cyan when radiod detects stereo.
+The [Fubos section](INSTALL.md#fobos-band-bank-at-20-mss) sits above the scrolling list when the receiver is connected. Its shared **Band** dropdown covers FM broadcast, NOAA Weather Radio, VHF airband, and the U.S. amateur bands from 6 m through 23 cm. The six channels below it accept frequencies in MHz and can be tuned independently within the selected band. The mode control shows **STE** in muted cyan during stereo reception and returns to **WFM** in mono.
+
+### Audio flow
+
+![Flow diagram from RX888 and Fobos RTP streams through PCM to browser playback, including the WAV recording, decoder, and meter branches](docs/audio-flow.svg)
 
 ### Import and export channels
 
