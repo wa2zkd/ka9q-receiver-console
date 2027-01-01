@@ -24,6 +24,8 @@ Press **SQ** (squelch), **NB** (noise blanker), or **NF** (notch filter) to open
 
 The **NF** panel shows live RF power from 5 kHz below to 5 kHz above the tuned frequency. Click either side to lock the notch to that RF frequency. The notch is active inside the confirmed receive passband and stays on standby outside it, including after a retune. Move the audio-frequency slider to clear the RF lock and set the notch by audio pitch. The plot is requested while the panel is open.
 
+In NFM, open **SQ → CTCSS high-pass** to reduce CTCSS (PL) tones in that channel’s speaker audio. The filter works with squelch on or off. Raw PCM recordings retain the incoming audio.
+
 Press **More** to open the floating channel settings panel. On a tuned manual or editable saved MONITOR channel, use **Passband (PB)** to drag either edge, click the plot to move the nearest edge, or type the lower and upper offsets in Hz. The current passband is shaded in green and pending edges appear in blue. Press **Apply** to save the change or **Restore original** to return to the radiod mode’s edges. The plot covers ±5 kHz, or ±10 kHz in NFM. Custom edges are shared and remain with the slot until you restore them or change the receive mode. Protected and linked channels have read-only passbands.
 
 In **AGC**, the **SLOW**, **MED**, and **FAST** buttons show their hang time and recovery rate. Press a preset to apply it immediately. Presets keep the channel’s headroom and threshold. **MANUAL** lets you set AGC on/off, gain when off, headroom, threshold, hang time, and recovery rate. Press **Apply manual settings** to send and save those entries. AGC is available in AM, SAM, USB, LSB, CW-U, and CW-L on tuned manual and editable saved MONITOR channels.
@@ -53,6 +55,8 @@ In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 
 With a [second radiod configured](INSTALL.md#add-a-second-receiver) for a receiver such as a Fobos, the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. The Source toolbar shows the configured tuning range for each radio. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
 
 The [Fubos section](INSTALL.md#fobos-band-bank-at-20-mss) sits above the scrolling list when the receiver is connected. Its shared **Band** dropdown covers FM broadcast, NOAA Weather Radio, VHF airband, and the U.S. amateur bands from 6 m through 23 cm. The six channels below it accept frequencies in MHz and can be tuned independently within the selected band. The mode control shows **STE** in muted cyan during stereo reception and returns to **WFM** in mono.
+
+Fobos playback and PCM recording continue when you change the primary radio’s **Source**.
 
 ### Audio flow
 

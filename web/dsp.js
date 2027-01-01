@@ -60,6 +60,59 @@ class NotchStage {
   }
 }
 
+// Sixth-order elliptic high-pass with a 300 Hz passband edge, 0.25 dB ripple,
+// and at least 40 dB rejection across the CTCSS band. Normalized analog
+// sections store the s² and constant numerator terms and the s and constant
+// denominator terms (the s² denominator coefficient is 1). From
+// scipy.signal.ellip(6, 0.25, 40, 1, "highpass", analog=True, output="sos").
+const CTCSS_HIGH_PASS_SECTIONS = [
+  [0.971627951577, 0.086393892528, 2.392289935506, 2.633354807278],
+  [1, 0.495648749545, 0.457028216266, 1.213296491700],
+  [1, 0.720804709065, 0.080984213174, 0.966047213258],
+];
+
+class CtcssHighPass {
+  constructor(rate) {
+    // Bilinear transform with prewarping at the passband edge.
+    const warp = Math.tan(Math.PI * 300 / rate);
+    const squared = warp * warp;
+    this.sections = CTCSS_HIGH_PASS_SECTIONS.map(([numerator2, numerator0, denominator1, denominator0]) => {
+      const damped = denominator1 * warp;
+      const constant = denominator0 * squared;
+      const scale = 1 / (1 + damped + constant);
+      return {
+        b0: (numerator2 + numerator0 * squared) * scale,
+        b1: 2 * (numerator0 * squared - numerator2) * scale,
+        a1: 2 * (constant - 1) * scale,
+        a2: (1 - damped + constant) * scale,
+        delay1: 0,
+        delay2: 0,
+      };
+    });
+    this.fadeLength = Math.max(1, Math.round(rate * 0.012));
+    this.fade = 0;
+  }
+
+  process(samples, enabled) {
+    const target = enabled ? this.fadeLength : 0;
+    const step = enabled ? 1 : -1;
+    for (let index = 0; index < samples.length; index++) {
+      if (this.fade !== target) this.fade += step;
+      if (!this.fade) break;
+      const dry = samples[index];
+      let wet = dry;
+      for (const section of this.sections) {
+        const output = section.b0 * wet + section.delay1;
+        section.delay1 = section.b1 * wet - section.a1 * output + section.delay2;
+        section.delay2 = section.b0 * wet - section.a2 * output;
+        wet = output;
+      }
+      samples[index] = dry + this.fade / this.fadeLength * (wet - dry);
+    }
+    return this.fade > 0;
+  }
+}
+
 class NoiseBlanker {
   constructor(rate) {
     this.maxWidth = Math.ceil(rate * 0.0025);
@@ -232,6 +285,7 @@ class ChannelDSP {
     this.fmGain = 1;
     this.fmOpen = false;
     this.fmBelow = 0;
+    this.ctcssFilter = null;
     this.status = "SQ off";
     this.repaired = 0;
   }
@@ -259,6 +313,10 @@ class ChannelDSP {
     }
     this.repaired = this.nb?.repaired || 0;
     this.status = this.voice?.status || "SQ off";
+    if (radio.mode === "nfm") {
+      if (prefs.ctcssHighPass) this.ctcssFilter ??= new CtcssHighPass(this.rate);
+      if (this.ctcssFilter && !this.ctcssFilter.process(samples, prefs.ctcssHighPass)) this.ctcssFilter = null;
+    } else this.ctcssFilter = null;
     if (!FM_MODES.has(radio.mode)) return;
 
     const enabled = prefs.sq && !prefs.monitor;

@@ -21,7 +21,7 @@ const template = find("channel-template");
 const defaults = {mute: false, solo: false, volume: 35, pan: 0, sq: false, nb: false, notch: false,
   detector: "HYBRID", threshold: 58, hang: 1200, depth: 80, delay: 150,
   rejectTone: true, rejectImpulse: true, sensitivity: 50, notchFrequency: 1000, notchWidth: 30,
-  notchRfHz: null, fmThreshold: 8, monitor: false, meterScale: "dbm"};
+  notchRfHz: null, fmThreshold: 8, monitor: false, ctcssHighPass: false, meterScale: "dbm"};
 let storage = {};
 let preferredSource = MONITOR_GROUP;
 let radioReady = false, demo = false, player = null;
@@ -385,6 +385,8 @@ function processingUI(card) {
   card.notchEnabled.checked = mix.notch;
   el.querySelector(".voice-settings").hidden = !voice;
   el.querySelector(".fm-settings").hidden = !fm;
+  const ctcssFilter = el.querySelector(".ctcss-filter");
+  if (ctcssFilter) ctcssFilter.hidden = mode !== "nfm";
   el.querySelector(".nb-settings").hidden = !voice;
   el.querySelector(".notch-content").hidden = !notch;
   el.querySelector(".sq-note").hidden = voice || fm;
@@ -561,17 +563,13 @@ function syncCard(card, data) {
   if (changed) {
     finishRecording(card);
     card.decoder.resetCw();
-    card.used = 0;
-    card.next = 0;
-    card.dsp = null;
+    resetChannelAudio(card);
     clearNotchBand(card);
     card.pbSpectrum.resetDraft();
     card.agc.form.reset();
     card.agc.edited = false;
     card.agc.feedback.hidden = true;
     card.sampleRateFeedback.hidden = true;
-    for (const node of card.nodes) node.stop();
-    card.nodes.clear();
   }
   processingUI(card);
 }
@@ -791,6 +789,7 @@ function createCard(id, secondary) {
   });
   el.querySelector("form").addEventListener("submit", event => { event.preventDefault(); void command(card, "tune"); });
   el.querySelector(".release").addEventListener("click", () => void command(card, card.radio?.editable ? "reset" : "release"));
+  if (player) connectChannelAudio(card, player);
   readouts(card);
   processingUI(card);
   return card;
@@ -821,6 +820,9 @@ function resizeBank(channelCards, count, secondary = false) {
     card.pbSpectrum.stop();
     clearNotchBand(card);
     clearAudioMeter(card);
+    resetChannelAudio(card);
+    card.gain?.disconnect();
+    card.pan?.disconnect();
     card.el.remove();
   }
   while (channelCards.length < count) channelCards.push(createCard(channelCards.length + 1, secondary));
@@ -895,6 +897,20 @@ function updateAudioMeter(card) {
   card.rightMeter.style.width = `${peakMeterPercent(card.audioMeter?.analysers[1])}%`;
 }
 
+function resetChannelAudio(card) {
+  for (const node of card.nodes) node.stop();
+  card.nodes.clear();
+  card.used = card.next = 0;
+  card.dsp = null;
+}
+
+function connectChannelAudio(card, {context, master}) {
+  card.gain = context.createGain();
+  card.gain.gain.value = 0;
+  card.pan = context.createStereoPanner();
+  card.gain.connect(card.pan).connect(master);
+}
+
 function schedule(card, rate, audioChannels, bytes, stream) {
   if (!card.radio?.active) return;
   if (card.recording && !card.recording.append(rate, bytes, audioChannels)) {
@@ -902,15 +918,12 @@ function schedule(card, rate, audioChannels, bytes, stream) {
     processingUI(card);
   }
   if (card.rate !== rate || card.audioChannels !== audioChannels || !card.dsp) {
-    for (const node of card.nodes) node.stop();
-    card.nodes.clear();
+    resetChannelAudio(card);
     card.rate = rate;
     card.audioChannels = audioChannels;
     card.dsp = new ChannelDSP(rate);
     card.buffer = new Float32Array(rate / 10);
     card.rightBuffer = audioChannels === 2 ? new Float32Array(rate / 10) : null;
-    card.used = 0;
-    card.next = 0;
   }
   const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const {buffer: left, rightBuffer: right} = card;
@@ -946,7 +959,7 @@ function stopAudio(message = "Audio stopped") {
   if (player) {
     const current = player;
     player = null;
-    current.abort.abort();
+    for (const stream of current.streams) stream.abort.abort();
     void current.context.close().catch(() => {});
   }
   for (const card of cards) {
@@ -960,6 +973,24 @@ function stopAudio(message = "Audio stopped") {
   }
   find("speaker").textContent = "Start audio";
   find("audio-status").textContent = message;
+}
+
+function primaryAudioStream() {
+  return {
+    name: bank.receiverName || bank.radio, cards: primaryCards,
+    url: group ? `/api/audio?group=${encodeURIComponent(group.id)}&layout=full` : "/api/audio?format=2",
+    slotBytes: group ? 4 : 1, abort: new AbortController(),
+  };
+}
+
+function reconnectPrimaryAudio(current) {
+  current.streams[0].abort.abort();
+  const stream = primaryAudioStream();
+  current.streams[0] = stream;
+  if (current.started) {
+    audioStatus(current);
+    void readAudio(current, stream);
+  }
 }
 
 async function startAudio() {
@@ -976,21 +1007,15 @@ async function startAudio() {
   limiter.attack.value = 0.004;
   limiter.release.value = 0.12;
   master.connect(limiter).connect(context.destination);
-  const streams = [{
-    name: bank.receiverName || bank.radio, cards: primaryCards,
-    url: group ? `/api/audio?group=${encodeURIComponent(group.id)}&layout=full` : "/api/audio?format=2",
-    slotBytes: group ? 4 : 1,
-  }];
+  const streams = [primaryAudioStream()];
   if (secondaryCards.length) streams.push({
     name: bank.secondary.receiverName, cards: secondaryCards, url: "/secondary/api/audio?format=2", slotBytes: 1,
+    abort: new AbortController(),
   });
-  const current = {context, master, streams, abort: new AbortController()};
+  const current = {context, master, streams, started: false};
   player = current;
   for (const card of cards) {
-    card.gain = context.createGain();
-    card.gain.gain.value = 0;
-    card.pan = context.createStereoPanner();
-    card.gain.connect(card.pan).connect(master);
+    connectChannelAudio(card, current);
     syncRecording(card);
     card.decoder.sync();
   }
@@ -999,6 +1024,7 @@ async function startAudio() {
   find("audio-status").textContent = "Connecting audio…";
   await context.resume();
   if (player !== current) return;
+  current.started = true;
   audioStatus(current);
   for (const stream of streams) void readAudio(current, stream);
 }
@@ -1021,9 +1047,10 @@ function audioStatus(current) {
 }
 
 async function readAudio(current, stream) {
-  const {url, slotBytes, cards} = stream;
+  const {url, slotBytes, cards, abort: {signal}} = stream;
+  const active = () => player === current && !signal.aborted;
   try {
-    const response = await fetch(url, {cache: "no-store", signal: current.abort.signal, headers: audioRequestHeaders()});
+    const response = await fetch(url, {cache: "no-store", signal, headers: audioRequestHeaders()});
     if (!response.ok || !response.body) {
       const body = await response.json().catch(() => ({}));
       throw new Error(body.error || "Could not connect to the audio stream.");
@@ -1032,9 +1059,9 @@ async function readAudio(current, stream) {
     const headerSize = slotBytes + (stereo ? 5 : 4);
     const reader = response.body.getReader();
     let pending = new Uint8Array(0);
-    while (player === current) {
+    while (active()) {
       const {value, done} = await reader.read();
-      if (done || player !== current) break;
+      if (done || !active()) break;
       const bytes = new Uint8Array(pending.length + value.length);
       bytes.set(pending);
       bytes.set(value, pending.length);
@@ -1054,9 +1081,9 @@ async function readAudio(current, stream) {
       }
       pending = bytes.slice(i);
     }
-    if (player === current) throw new Error("Audio stream ended. Press Stop audio, then Start audio to reconnect.");
+    if (active()) throw new Error("Audio stream ended. Press Stop audio, then Start audio to reconnect.");
   } catch (error) {
-    if (player === current) {
+    if (active()) {
       stream.error = error.message;
       audioStatus(current);
     }
@@ -1264,22 +1291,24 @@ function updateSources() {
   const nextKey = group ? JSON.stringify(group) : `manual/${bank.channels.length}`;
   if (nextKey !== sourceKey) {
     channels.scrollTop = 0;
-    if (player) stopAudio();
     for (const card of primaryCards) {
+      finishRecording(card);
+      resetChannelAudio(card);
       card.decoder.stop();
       card.dirty = false;
       card.refreshInputs = true;
       card.el.querySelector(".channel-error").hidden = true;
     }
+    if (player) reconnectPrimaryAudio(player);
   }
   sourceKey = nextKey;
   syncCsvControls();
   const description = find("group-description");
-  description.textContent = group?.readOnly ? `Read-only · ${group.multicast}` :
+  description.textContent = group?.readOnly ? "Listen only. Choose Manual tuners for Tune and Release." :
     group?.id === MONITOR_GROUP && Array.isArray(bank.monitor) ?
     "Tune & save remembers this channel on the console. Default restores the radiod setting." :
     group ? group.multicast : "Enter a frequency and mode, then press Tune.";
-  description.title = group?.readOnly ? "You can listen and adjust your own mix and filters. Tuning and channel names are locked." :
+  description.title = group?.readOnly ? `Tuning and channel names are locked for ${group.name}. Audio source ${group.multicast}.` :
     group ? "Tuning instructions or the multicast audio address for this group." :
       "Manual tuning changes the shared receiver. Release stops receiving on that slot.";
 }

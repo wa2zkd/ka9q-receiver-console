@@ -99,7 +99,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.14</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.15</code></span>
     </footer>
   </main>
 
@@ -182,6 +182,7 @@
         <div class="fm-settings" hidden>
           <label class="fader" title="Radio-reported SNR in dB needed to open FM squelch. Audio passes through when the receiver supplies no current SNR.">FM threshold <output data-read="fmThreshold"></output><input type="range" data-pref="fmThreshold" min="0" max="30"></label>
           <label class="check" title="Temporarily bypass FM squelch so you can listen below the threshold."><input type="checkbox" data-pref="monitor"> FM monitor bypass</label>
+          <label class="check ctcss-filter" title="Reduce CTCSS (PL) tones in NFM playback with a 300 Hz high-pass filter. Works independently of squelch." hidden><input type="checkbox" data-pref="ctcssHighPass"> CTCSS high-pass</label>
         </div>
         <p class="processor-note sq-note" hidden>Available in AM, SAM, USB, LSB, NFM, and WFM.</p>
       </div>
