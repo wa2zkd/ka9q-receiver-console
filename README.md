@@ -54,7 +54,9 @@ In USB or LSB, **Both sidebands** opens the receive passband to −5 through +5 
 
 With a [second radiod configured](INSTALL.md#add-a-second-receiver) for a receiver such as a Fobos, the primary radio’s selected source and the second radio’s manual tuners appear in one channel list. The Source toolbar shows the configured tuning range for each radio. Tune a channel on either radio and press **Start audio** once. Volume, pan, mute, solo, and Master Volume apply across the mixer. The **Source** dropdown and channel CSV controls apply to the primary radio. The radios keep separate saved tuner presets.
 
-The [Fubos section](INSTALL.md#fobos-band-bank-at-20-mss) sits above the scrolling list when the receiver is connected. Its shared **Band** dropdown covers FM broadcast, NOAA Weather Radio, VHF airband, and the U.S. amateur bands from 6 m through 23 cm. The six channels below it accept frequencies in MHz and can be tuned independently within the selected band. The mode control shows **STE** in muted cyan during stereo reception and returns to **WFM** in mono.
+The [Fubos section](INSTALL.md#fobos-band-bank) sits above the scrolling list when the receiver is connected. Its shared **Band** dropdown covers FM broadcast, NOAA Weather Radio, airband, and the U.S. amateur bands from 6 m through 23 cm. The six channels below it accept frequencies in MHz and can be tuned independently within the selected band. At 50 MS/s, **FM 88–108** covers the full broadcast band in one selection, and **UHF Air 243–283** uses AM with 25 kHz tuning steps. The FM mode control shows **STE** in muted cyan during stereo reception and returns to **WFM** in mono.
+
+Choose **Any frequency** to enter an RF frequency in MHz and choose a mode. Tuning outside the current Fobos range moves the shared center. The Band row shows the resulting tuning range, and channels outside that range go to standby.
 
 Fobos playback and PCM recording continue when you change the primary radio’s **Source**.
 

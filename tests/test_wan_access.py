@@ -106,12 +106,15 @@ class WanAccessTests(unittest.TestCase):
         slot = WanListenerSlot()
         port = self.start_server(wan_proxy=WanProxy(proxy_ip, (public,), subnet), wan_listener=slot,
                                  lan_access_networks=subnet, secondary=fobos)
+        monitor_port = self.start_server(lan_monitor_network=subnet[0], secondary=fobos)
         self.addCleanup(fobos.done.set)
         self.addCleanup(self.receiver.done.set)
         source = (str(proxy_ip), 0)
         browser_a = {"Host": public, "X-KA9Q-Listener": "1" * 32}
         browser_b = {"Host": public, "X-KA9Q-Listener": "2" * 32}
-        self.assertFalse(json.loads(self.request(port, "/api/status")[2])["wanListenerLimited"])
+        lan_status = json.loads(self.request(port, "/api/status")[2])
+        self.assertFalse(lan_status["wanListenerLimited"])
+        self.assertFalse(lan_status["wanUserActive"])
         self.assertTrue(json.loads(self.request(port, "/api/status", source=source,
                                                headers=browser_b)[2])["wanListenerLimited"])
 
@@ -128,9 +131,20 @@ class WanAccessTests(unittest.TestCase):
         ]
         try:
             self.assertEqual([response.status for _, response in streams], [200, 200, 200])
+            for listener, path in ((port, "/api/status"), (monitor_port, "/secondary/api/status")):
+                self.assertTrue(json.loads(self.request(listener, path)[2])["wanUserActive"])
+            self.assertTrue(json.loads(self.request(port, "/api/status", source=source,
+                                                  headers=browser_b)[2])["wanUserActive"])
             self.assertEqual(self.request(port, "/api/audio", source=source, headers=browser_b)[0], 409)
             self.assertEqual(self.request(port, "/api/decoder/freedv/1", source=source, payload={},
                                           headers=dict(browser_b, Origin=f"https://{public}"))[0], 409)
+            for client, response in streams[:2]:
+                response.close()
+                client.close()
+            deadline = time.monotonic() + 3
+            while json.loads(self.request(port, "/api/status")[2])["wanUserActive"]:
+                self.assertLess(time.monotonic(), deadline, "WAN activity did not clear after closing the streams")
+                time.sleep(0.1)
         finally:
             for client, response in streams:
                 response.close()

@@ -24,13 +24,16 @@ h2 { font-size:1.1rem; font-weight:670; }
 .connected .connection i { background:var(--accent); }
 .master { padding:.55rem .75rem; gap:.85rem; border:1px solid var(--line); border-radius:.55rem; background:#1a2924; flex-wrap:wrap; }
 .master p { font-size:.83rem; color:var(--quiet); }
+#wan-status { display:inline-flex; align-items:center; gap:.36rem; margin-inline-start:auto; padding:.27rem .55rem; border:1px solid #4a6058; border-radius:.4rem; background:#101d1a; color:var(--quiet); font:700 .82rem var(--code); white-space:nowrap; }
+#wan-status::before { content:""; background:currentColor; width:.5rem; height:.5rem; border-radius:50%; }
+#wan-status[data-active] { background:#48341f; border-color:#a17c43; color:var(--amber); }
 .master .primary { background:var(--accent); border-color:var(--accent); color:#1a2b19; }
 .master .primary:hover:not(:disabled) { background:#d4ffa8; }
 .master-range { display:grid; gap:.12rem .4rem; grid-template-columns:auto auto; justify-items:start; color:var(--quiet); font-size:.8rem; }
 .master-range input { grid-column:1/-1; width:100%; margin:0; }
 #master-label { font-family:var(--code); }
 .master-actions { display:flex; gap:.4rem; }
-#mute-all[aria-pressed=true] { background:#3b3021; border-color:#9b7849; color:var(--amber); }
+#mute-all[data-muted] { background:#3b3021; border-color:#9b7849; color:var(--amber); }
 .bank-heading { flex-wrap:wrap; gap:.5rem; margin:.85rem 0 .4rem; }
 .bank-heading label { display:flex; align-items:center; gap:.35rem; color:var(--quiet); font-size:.8rem; }
 .bank-heading label:first-of-type { margin-inline-start:auto; }
@@ -77,8 +80,8 @@ h2 { font-size:1.1rem; font-weight:670; }
 .tuning label span { position:absolute; right:.1rem; top:0; font:.73rem var(--code); }
 .tuning input,.tuning select,.processor-settings select { width:100%; }
 .tuning input,.tuning select,.processor-settings select,.channel-name { min-width:0; padding:.25rem .35rem; font: .81rem var(--code); }
-.tuning .frequency { appearance:textfield; }
-.tuning .frequency::-webkit-inner-spin-button,.tuning .frequency::-webkit-outer-spin-button { appearance:none; margin:0; }
+.tuning input.frequency { appearance:textfield; }
+.tuning input.frequency::-webkit-inner-spin-button,.tuning input.frequency::-webkit-outer-spin-button { appearance:none; margin:0; }
 .tuning input,.tuning select,.tuning button,.mix-toggles button,.channel-name { min-height:1.85rem; }
 .tuning button,.mix-toggles button { padding:.2rem .45rem; font-size:.77rem; white-space:nowrap; }
 .is-linked .tuning input,.is-linked .tuning select { background:transparent; cursor:default; }
@@ -309,5 +312,13 @@ footer { padding:1rem 0; justify-content:space-between; flex-wrap:wrap; color:va
       grid-template-columns:minmax(7rem,1fr) max-content minmax(26.5rem,1.35fr);
     }
   }
+}
+@media (orientation:landscape) and (max-height:550px) and (max-width:850px) {
+  .master { column-gap:.4rem; }
+  .master > div { flex-basis:0; }
+  .master h2 { font-size:1rem; }
+  .master button { padding-inline:.45rem; font-size:.85rem; }
+  .master-range { width:clamp(5.75rem,15vw,8rem); font-size:.75rem; }
+  #wan-status { padding-inline:.45rem; font-size:.78rem; }
 }
 @media(prefers-reduced-motion:reduce) { .meter i { transition:none; } }

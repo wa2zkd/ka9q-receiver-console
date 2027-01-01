@@ -43,9 +43,10 @@
         <input id="master-volume" type="range" min="0" max="100" value="45" title="Adjust the overall speaker volume.">
       </label>
       <span class="master-actions">
-        <button id="mute-all" type="button" aria-pressed="false" title="Mute or restore all speaker audio in this browser. Keeps your channel settings.">Mute all</button>
+        <button id="mute-all" type="button" title="Mute all speaker audio while keeping your channel settings.">Mute all</button>
         <button id="clear-solo" type="button" title="Turn off Solo for all channels. Muted channels stay muted." disabled>Clear solo</button>
       </span>
+      <span id="wan-status" role="status" title="Shows whether anyone is streaming Receiver Console audio or using FreeDV through the WAN address." hidden></span>
     </section>
     <section id="recording-downloads" class="recording-downloads" aria-label="Recordings ready to save" hidden>
       <h2 title="Recordings that ended automatically are available to download here.">Recordings ready to save</h2>
@@ -77,10 +78,10 @@
         <input id="channel-csv" type="file" accept=".csv,text/csv" aria-label="Select a channel CSV file" title="Choose a CSV file with channel numbers and receiver settings." hidden>
         <p id="tuning-ranges" title="Configured tuning ranges in MHz. Each frequency field shows its entry units." hidden></p>
         <label id="fobos-preset-control" hidden>Fobos RF
-          <select id="fobos-preset" title="Choose a Fobos center-frequency preset. The hardware sample rate is 20 MS/s."></select>
+          <select id="fobos-preset" title="Choose a Fobos center-frequency preset. Set the hardware sample rate in radiod."></select>
         </label>
         <button id="apply-fobos-preset" type="button" title="Move the shared Fobos tuning window. Channels outside the new window go to standby with their settings saved." hidden disabled>Apply preset</button>
-        <p id="fobos-rf-status" role="status" title="The center frequency and hardware sample rate reported by Fobos." hidden></p>
+        <p id="fobos-rf-status" role="status" title="The Fobos RF center, hardware sample rate, and current tuning range." hidden></p>
         <p id="fobos-preset-result" role="status" title="Whether the Fobos center-frequency change was confirmed." hidden></p>
         <p id="group-description" title="Tuning instructions or the multicast audio address for the selected source.">Enter a frequency and mode, then press Tune.</p>
         <p id="channel-csv-status" role="status" title="Whether the channel CSV was saved or imported, or why the transfer failed." hidden></p>
@@ -88,8 +89,8 @@
       <section id="pinned-fobos" class="fobos-bank" aria-labelledby="fobos-heading" hidden>
         <header class="fobos-bank-heading">
           <h3 id="fobos-heading">Fubos</h3>
-          <label>Band <select id="fobos-band" title="Choose the shared Fobos band for all six channels at 20 MS/s. Channels outside the new band go to standby."></select></label>
-          <p id="fobos-band-status" title="The center frequency and hardware sample rate reported by Fobos."></p>
+          <label>Band <select id="fobos-band" title="Choose the shared Fobos band for all six channels. Channels outside the new band go to standby."></select></label>
+          <p id="fobos-band-status" title="The Fobos RF center, hardware sample rate, and current tuning range."></p>
           <p id="fobos-band-result" role="status" title="Whether the Fobos band change was confirmed." hidden></p>
         </header>
         <div id="fobos-channels" class="fobos-channels" role="region" aria-label="Fubos channels" tabindex="0" title="Tune and mix up to six channels in the selected Fobos band. Scroll here to reach every Fubos channel on a small screen."></div>
@@ -99,7 +100,7 @@
     <footer>
       <span title="This console only receives radio signals.">Receive only</span>
       <span title="Editable frequencies and modes are shared. Your mixer and audio filter settings are saved in this browser.">Shared tuning · Mixer settings are saved in this browser</span>
-      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.15</code></span>
+      <span class="footer-revision" title="Software revision served by this receiver console.">Revision <code>v1.16</code></span>
     </footer>
   </main>
 

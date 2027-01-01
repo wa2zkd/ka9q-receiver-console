@@ -44,15 +44,19 @@ Set a display name for the primary receiver and add a `secondary_receiver` objec
 
 Restart the console. The Fobos manual tuners appear alongside the primary list. The console asks radiod for a separate PCM stream for each tuned slot. Manual WFM channels in the 88–108 MHz broadcast band use 48 kHz stereo when radiod detects a stereo pilot, with mono playback otherwise. The second radio's presets are saved in a separate file beside the primary channel bank. Tune only within the frequencies covered by that radiod instance.
 
-### Fobos band bank at 20 MS/s
+### Fobos band bank
 
-To use six channels with a shared Band dropdown, set `"fobos_band_tuner": true` inside `secondary_receiver`, remove any `fobos_presets` entry, and restart the console. The Fobos radiod configuration must use its tunable RF input at `samprate = 20000000`. Include `am`, `nfm`, and `wfm` in the receiver's modes.
+To use six channels with a shared Band dropdown, set `"fobos_band_tuner": true` inside `secondary_receiver`, remove any `fobos_presets` entry, and restart the console. Set `samprate = 20000000` or `samprate = 50000000` in the Fobos radiod configuration for its tunable RF input, and restart that radiod instance. Include `am`, `nfm`, and `wfm` in the receiver's modes.
 
-The **Band** dropdown offers U.S. FM broadcast, NOAA Weather Radio, VHF airband, and the 6 m, 2 m, 1.25 m, 70 cm, 33 cm, and 23 cm amateur bands. Wide bands have sub-bands. Choose a band, then enter the frequency in MHz, select the mode, and press **Tune** on any of the six channels. For example, enter `121.5` and select **AM** to listen on 121.5 MHz. The Fubos section stays above the scrolling channel list while radiod reports the receiver. Its band is shared by all listeners. Changing bands puts tuned channels outside the new window on standby and keeps their saved frequencies and modes. The first six saved slots appear in this panel and any additional slots are kept in the channel bank file.
+The **Band** dropdown offers U.S. FM broadcast, NOAA Weather Radio, VHF airband, and the 6 m, 2 m, 1.25 m, 70 cm, 33 cm, and 23 cm amateur bands. Wide bands have sub-bands. Choose a band, set a frequency in MHz, and press **Tune** on any of the six channels. The NWS band offers seven weather frequencies in a dropdown and uses **NFM**. The Air bands use **AM** and accept 25 kHz steps, such as `121.500` or `121.525` MHz. The FM broadcast bands use **WFM** and accept 100 kHz steps, such as `96.5` or `96.6` MHz. Amateur bands offer a mode choice. The Fubos section stays above the scrolling channel list while radiod reports the receiver. Its band is shared by all listeners. Changing bands puts channels that fall outside the new band settings on standby and keeps their saved frequencies and modes. The first six saved slots appear in this panel and any additional slots are kept in the channel bank file.
 
-### Custom Fobos RF presets at 20 MS/s
+At 50 MS/s, **FM 88–108** covers the full FM broadcast band for all six channels in one selection. **UHF Air 243–283** uses AM and accepts 25 kHz steps, including 243.000, 255.400, 257.800, and 282.800 MHz. At 20 MS/s, FM broadcast uses the two **FM 88–104** and **FM 92–108** selections.
 
-For a Fobos on its tunable RF input, set `samprate = 20000000` in the Fobos radiod configuration. Add the following setting inside `secondary_receiver` in the console configuration, then restart the console. Names appear in the **Fobos RF** dropdown and the values are center frequencies in Hz.
+In **Any frequency**, choose a mode and enter a frequency in MHz. A frequency inside the current range uses the existing RF center. Tuning outside it moves the Fobos RF center and puts channels outside the resulting range on standby. The Band row displays the range that radiod can use at the new center.
+
+### Custom Fobos RF presets
+
+For a Fobos on its tunable RF input, set `samprate = 20000000` or `samprate = 50000000` in the Fobos radiod configuration. Add the following setting inside `secondary_receiver` in the console configuration, then restart the console. Names appear in the **Fobos RF** dropdown and the values are center frequencies in Hz.
 
 ```json
 "fobos_presets": {
@@ -62,7 +66,7 @@ For a Fobos on its tunable RF input, set `samprate = 20000000` in the Fobos radi
 }
 ```
 
-Choose a preset and select **Apply preset**. The console verifies radiod's live center and hardware sample rate, then shows its updated tuning range. At 20 MS/s the console uses up to 8 MHz on each side of the center, subject to the radio's reported filter edges. This is separate from each channel's PCM sample rate in **More**.
+Choose a preset and select **Apply preset**. The console verifies radiod's live center and hardware sample rate, then shows its updated tuning range. It uses up to 8 MHz on each side of the center at 20 MS/s or up to 20 MHz at 50 MS/s, subject to the radio's reported filter edges. This is separate from each channel's PCM sample rate in **More**.
 
 Use the two FM presets to cover 88–108 MHz across two windows. For 121.5 MHz, apply **Airband 118–134**, enter `121500` kHz on a Fobos channel, and select **AM**.
 

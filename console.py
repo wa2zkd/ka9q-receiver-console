@@ -37,15 +37,31 @@ SAMPLE_RATES = (12000, 24000, 48000)
 DEFAULT_MODES = tuple(mode for mode in MODES if mode != "wfm")
 AGC_MODES = set(DEFAULT_MODES) - {"nfm"}
 HF_LIMITS = (100_000, 30_000_000)
-FOBOS_INPUT_RATE = 20_000_000
-FOBOS_HALF_WINDOW = 8_000_000
+FOBOS_DEFAULT_RATE = 20_000_000
+FOBOS_HALF_WINDOWS = {20_000_000: 8_000_000, 50_000_000: 20_000_000}
 FOBOS_FILTER_MARGIN = 250_000
 FOBOS_STATUS_MAX_AGE = 6
-# Center, band edges (MHz), and suggested mode for the single Fobos tuner.
+FOBOS_CENTER_TOLERANCE = 1500
+FOBOS_RF_CENTERS = (50_000_000, 6_000_000_000)
+FOBOS_ANY_BAND = "Any frequency"
+FOBOS_NWS_BAND = "NWS 162.400–162.550"
+FOBOS_FULL_FM_BAND = "FM 88–108"
+FOBOS_SPLIT_FM_BANDS = ("FM 88–104", "FM 92–108")
+FOBOS_UHF_AIR_BAND = "UHF Air 243–283"
+FOBOS_NWS_FREQUENCIES_HZ = tuple(range(162_400_000, 162_550_001, 25_000))
+FOBOS_BAND_STEPS_HZ = {
+    "FM 88–104": 100_000,
+    "FM 92–108": 100_000,
+    FOBOS_FULL_FM_BAND: 100_000,
+    "Air 118–134": 25_000,
+    "Air 122–136.975": 25_000,
+    FOBOS_UHF_AIR_BAND: 25_000,
+}
+# Center, band edges (MHz), and suggested mode for the Fobos band bank.
 FOBOS_BANDS = {
     "FM 88–104": (96, 88, 104, "wfm"),
     "FM 92–108": (100, 92, 108, "wfm"),
-    "NWS 162.400–162.550": (162.35, 162.400, 162.550, "nfm"),
+    FOBOS_NWS_BAND: (162.35, 162.400, 162.550, "nfm"),
     "Air 118–134": (126, 118, 134, "am"),
     "Air 122–136.975": (130, 122, 136.975, "am"),
     "6 m 50–54": (52, 50, 54, "nfm"),
@@ -60,6 +76,20 @@ FOBOS_BANDS = {
     "23 cm 1255–1270": (1262.5, 1255, 1270, "nfm"),
     "23 cm 1270–1285": (1277.5, 1270, 1285, "nfm"),
     "23 cm 1285–1300": (1292.5, 1285, 1300, "nfm"),
+}
+FOBOS_BANDS_50 = {
+    FOBOS_FULL_FM_BAND: (98, 88, 108, "wfm"),
+    FOBOS_UHF_AIR_BAND: (263, 243, 283, "am"),
+    **{band: settings for band, settings in FOBOS_BANDS.items() if band not in FOBOS_SPLIT_FM_BANDS},
+}
+FOBOS_BANDS_BY_RATE = {FOBOS_DEFAULT_RATE: FOBOS_BANDS, 50_000_000: FOBOS_BANDS_50}
+FOBOS_PRESETS_BY_RATE = {
+    rate: {band: round(center * 1e6) for band, (center, _, _, _) in bands.items()}
+    for rate, bands in FOBOS_BANDS_BY_RATE.items()
+}
+FOBOS_FIXED_MODES = {
+    band: mode for band, (_, _, _, mode) in (FOBOS_BANDS | FOBOS_BANDS_50).items()
+    if band == FOBOS_NWS_BAND or band in FOBOS_BAND_STEPS_HZ
 }
 AGC_SPEEDS = {"slow": (1.5, 6), "med": (1.1, 20), "fast": (0.2, 50)}
 AGC_LIMITS = {"gain": (-120, 120), "headroom": (-120, 0), "threshold": (-120, 0),
@@ -280,6 +310,18 @@ def mono_pcm(pcm):
     return mixed.tobytes()
 
 
+def fobos_channel_error(band, hz, mode):
+    fixed_mode = FOBOS_FIXED_MODES.get(band)
+    if fixed_mode and mode != fixed_mode:
+        return f"{band} uses {fixed_mode.upper()}."
+    step = FOBOS_BAND_STEPS_HZ.get(band)
+    if step and hz % step:
+        return f"Choose a frequency on a {step // 1000} kHz boundary for {band}."
+    if band == FOBOS_NWS_BAND and hz not in FOBOS_NWS_FREQUENCIES_HZ:
+        return "Choose one of the seven NOAA Weather Radio frequencies."
+    return None
+
+
 class Receiver:
     def __init__(self, config, state_file, demo=False):
         self.config = config
@@ -295,7 +337,7 @@ class Receiver:
         if self.fobos_band_tuner:
             if "fobos_presets" in config:
                 raise ValueError("Use either fobos_band_tuner or fobos_presets.")
-            presets = {name: round(center * 1e6) for name, (center, _, _, _) in FOBOS_BANDS.items()}
+            presets = FOBOS_PRESETS_BY_RATE[FOBOS_DEFAULT_RATE]
         if not isinstance(presets, dict) or any(
             not isinstance(name, str) or not 1 <= len(name.strip()) <= 40 or not name.isprintable()
             or type(center) is not int or not 50_000_000 <= center <= 2_000_000_000
@@ -308,6 +350,7 @@ class Receiver:
         self.fobos_presets = presets
         self.fobos_lock = threading.Lock()
         self.fobos_frontend = None
+        self.fobos_last_rate = FOBOS_DEFAULT_RATE
         self.fobos_last_seen = -math.inf
         modes = config.get("modes", DEFAULT_MODES)
         if (not isinstance(modes, (list, tuple)) or not modes
@@ -343,11 +386,19 @@ class Receiver:
         self.state_file = state_file
         self.monitor_file = state_file.with_name(state_file.stem + ".monitor.json")
         self.names_file = state_file.with_name(state_file.stem + ".names.json")
+        self.fobos_manual_file = state_file.with_name(state_file.stem + ".fobos-center.json")
+        self.fobos_manual_center = None
+        if self.fobos_band_tuner and not demo:
+            with suppress(OSError, ValueError):
+                center = json.loads(self.fobos_manual_file.read_text())
+                if type(center) is int and FOBOS_RF_CENTERS[0] <= center <= FOBOS_RF_CENTERS[1]:
+                    self.fobos_manual_center = center
         self.demo = demo
         self.done = threading.Event()
         self.lock = threading.RLock()
         self.slot_locks = [threading.Lock() for _ in range(2 * SLOTS)]
         self.clients = set()
+        self.wan_audio_streams = 0
         self.monitor_clients = set()
         self.decoder_programs = decoder_programs(config)
         self.decoder_slots = threading.BoundedSemaphore(4)
@@ -370,7 +421,7 @@ class Receiver:
         self.pcm_pending = set()
         self.pcm_retry_at = [-math.inf] * len(self.tuners)
         if demo and presets:
-            self.fobos_frontend = ((limits[0] + limits[1]) / 2, FOBOS_INPUT_RATE, -9_400_000, 9_400_000)
+            self.fobos_frontend = ((limits[0] + limits[1]) / 2, FOBOS_DEFAULT_RATE, -9_400_000, 9_400_000)
         self.hidden_presets = []
         self.names = {}
         if self.names_file.is_file() and not demo:
@@ -384,9 +435,10 @@ class Receiver:
         if state_file.is_file() and not demo:
             saved = json.loads(state_file.read_text())
             self.hidden_presets = saved[len(self.bank):]
+            saved_limit = FOBOS_RF_CENTERS[1] + max(FOBOS_HALF_WINDOWS.values()) if self.fobos_band_tuner else 2_000_000_000
             for slot, row in zip(self.bank, saved):
                 hz, mode = row.get("hz"), row.get("mode")
-                if hz is None or self.accepts_frequency(hz) or (presets and type(hz) is int and 5_000 <= hz <= 2_000_000_000):
+                if hz is None or self.accepts_frequency(hz) or (presets and type(hz) is int and 5_000 <= hz <= saved_limit):
                     slot["hz"] = hz
                 if mode in self.modes:
                     slot["mode"] = mode
@@ -423,10 +475,39 @@ class Receiver:
         return type(hz) is int and self.frequency_limits[0] <= hz <= self.frequency_limits[1]
 
     def frequency_hz(self, value):
+        frontend = self.fobos_frontend
+        if self.fobos_manual_selected(frontend):
+            return frequency_hz(value, self.fobos_entry_limits(frontend))
         return frequency_hz(value, self.tuning_limits())
 
-    def fobos_preset(self, center):
-        return next((name for name, hz in self.fobos_presets.items() if abs(hz - center) <= 1500), None)
+    def fobos_presets_at_rate(self, rate):
+        return FOBOS_PRESETS_BY_RATE.get(rate, self.fobos_presets) if self.fobos_band_tuner else self.fobos_presets
+
+    def fobos_manual_selected(self, frontend):
+        center = self.fobos_manual_center
+        return frontend is not None and center is not None and abs(frontend[0] - center) <= FOBOS_CENTER_TOLERANCE
+
+    def fobos_preset(self, frontend):
+        if self.fobos_manual_selected(frontend):
+            return FOBOS_ANY_BAND
+        center, rate, _, _ = frontend
+        presets = self.fobos_presets_at_rate(rate)
+        selected = next((name for name, hz in presets.items() if abs(hz - center) <= FOBOS_CENTER_TOLERANCE), None)
+        if selected is None and FOBOS_FULL_FM_BAND in presets and self.fobos_band_tuner:
+            # A 50 MS/s radio can cover the whole FM band from either of the old split-band centers.
+            if any(abs(self.fobos_presets[band] - center) <= FOBOS_CENTER_TOLERANCE for band in FOBOS_SPLIT_FM_BANDS):
+                return FOBOS_FULL_FM_BAND
+        return selected
+
+    @staticmethod
+    def fobos_entry_limits(frontend):
+        _, rate, low, high = frontend
+        half_window = FOBOS_HALF_WINDOWS.get(rate)
+        if half_window is None:
+            raise RuntimeError("Set the Fobos radiod hardware sample rate to 20 MS/s or 50 MS/s.")
+        lower = math.ceil(FOBOS_RF_CENTERS[0] + max(-half_window, low + FOBOS_FILTER_MARGIN))
+        upper = math.floor(FOBOS_RF_CENTERS[1] + min(half_window, high - FOBOS_FILTER_MARGIN))
+        return lower, upper
 
     def tuning_limits(self, hardware_only=False):
         if not self.fobos_presets:
@@ -435,59 +516,94 @@ class Receiver:
         if frontend is None:
             raise RuntimeError("Waiting for Fobos RF status from radiod.")
         center, rate, low, high = frontend
-        if rate != FOBOS_INPUT_RATE:
-            raise RuntimeError("Set the Fobos radiod hardware sample rate to 20 MS/s.")
-        if center < 50_000_000 - 1500:
+        half_window = FOBOS_HALF_WINDOWS.get(rate)
+        if half_window is None:
+            raise RuntimeError("Set the Fobos radiod hardware sample rate to 20 MS/s or 50 MS/s.")
+        if center < FOBOS_RF_CENTERS[0] - FOBOS_CENTER_TOLERANCE:
             raise RuntimeError("Fobos presets require the tunable RF input.")
-        selected = self.fobos_preset(center)
-        nominal = self.fobos_presets.get(selected, center)
-        lower = math.ceil(max(5_000, nominal - FOBOS_HALF_WINDOW, center + low + FOBOS_FILTER_MARGIN))
-        upper = math.floor(min(2_000_000_000, nominal + FOBOS_HALF_WINDOW, center + high - FOBOS_FILTER_MARGIN))
-        if self.fobos_band_tuner and not hardware_only:
+        selected = self.fobos_preset(frontend)
+        manual = selected == FOBOS_ANY_BAND
+        nominal = self.fobos_manual_center if manual else self.fobos_presets_at_rate(rate).get(selected, center)
+        wide_range = manual or (hardware_only and self.fobos_band_tuner)
+        entry_low, entry_high = self.fobos_entry_limits(frontend) if wide_range else (5_000, 2_000_000_000)
+        lower = math.ceil(max(entry_low, nominal - half_window, center + low + FOBOS_FILTER_MARGIN))
+        upper = math.floor(min(entry_high, nominal + half_window, center + high - FOBOS_FILTER_MARGIN))
+        if self.fobos_band_tuner and not hardware_only and not manual:
             if selected is None:
                 raise RuntimeError("Choose a Fobos band to enable tuning.")
-            _, band_low, band_high, _ = FOBOS_BANDS[selected]
+            _, band_low, band_high, _ = FOBOS_BANDS_BY_RATE[rate][selected]
             lower = max(lower, round(band_low * 1e6))
             upper = min(upper, round(band_high * 1e6))
         if lower >= upper:
             raise RuntimeError("Fobos reported no usable frequencies in the console tuning range.")
         return lower, upper
 
+    def poll_fobos_frontend(self, center=None):
+        frontend = self.spectrum.frontend_status() if center is None else self.spectrum.frontend_status(center)
+        self.fobos_last_rate = frontend[1]
+        self.fobos_last_seen = time.monotonic()
+        return frontend
+
     def watch_fobos(self):
         while not self.done.is_set():
             with self.fobos_lock:
                 try:
-                    self.fobos_frontend = self.spectrum.frontend_status()
-                    self.fobos_last_seen = time.monotonic()
+                    self.fobos_frontend = self.poll_fobos_frontend()
                 except (OSError, RuntimeError):
                     self.fobos_frontend = None
             self.done.wait(2)
 
-    def set_fobos_preset(self, name):
-        if not isinstance(name, str) or name not in self.fobos_presets:
-            raise ValueError("Choose a configured Fobos RF preset.")
-        requested = self.fobos_presets[name]
+    @contextmanager
+    def lock_fobos_tuning(self):
         with ExitStack() as stack:
             for lock in self.slot_locks:
                 stack.enter_context(lock)
             stack.enter_context(self.fobos_lock)
+            yield
+
+    def move_fobos_center(self, requested):
+        if self.demo:
+            self.fobos_frontend = (requested, *self.fobos_frontend[1:])
+        else:
+            self.fobos_frontend = None
+            self.fobos_frontend = self.poll_fobos_frontend(requested)
+
+    def set_fobos_manual_center(self, center):
+        if center == self.fobos_manual_center:
+            return
+        self.fobos_manual_center = center
+        if not self.demo:
+            write_state(self.fobos_manual_file, center)
+
+    def standby_fobos_channels(self, low, high, band):
+        with self.lock:
+            for row in self.tuners:
+                if not row["active"]:
+                    continue
+                if not low <= row["hz"] <= high or fobos_channel_error(band, row["hz"], row["mode"]):
+                    row.update(active=False, snr=None, updated=None)
+                    row.pop("sidebandOriginal", None)
+
+    def set_fobos_preset(self, name):
+        if not isinstance(name, str) or not self.fobos_presets:
+            raise ValueError("Choose a configured Fobos RF preset.")
+        with self.lock_fobos_tuning():
             if not self.demo:
                 self.fobos_frontend = None
-                self.fobos_frontend = self.spectrum.frontend_status()
-                self.fobos_last_seen = time.monotonic()
+                self.fobos_frontend = self.poll_fobos_frontend()
             self.tuning_limits(hardware_only=True)
-            if self.fobos_preset(self.fobos_frontend[0]) != name:
-                if self.demo:
-                    self.fobos_frontend = (requested, *self.fobos_frontend[1:])
-                else:
-                    self.fobos_frontend = None
-                    self.fobos_frontend = self.spectrum.frontend_status(requested)
+            center, rate, _, _ = self.fobos_frontend
+            if name == FOBOS_ANY_BAND and self.fobos_band_tuner:
+                self.set_fobos_manual_center(round(max(FOBOS_RF_CENTERS[0], min(center, FOBOS_RF_CENTERS[1]))))
+            else:
+                requested = self.fobos_presets_at_rate(rate).get(name)
+                if requested is None:
+                    raise ValueError("Choose a configured Fobos RF preset.")
+                if abs(center - requested) > FOBOS_CENTER_TOLERANCE:
+                    self.move_fobos_center(requested)
+                self.set_fobos_manual_center(None)
             low, high = self.tuning_limits()
-            with self.lock:
-                for row in self.tuners:
-                    if row["active"] and not low <= row["hz"] <= high:
-                        row.update(active=False, snr=None, updated=None)
-                        row.pop("sidebandOriginal", None)
+            self.standby_fobos_channels(low, high, name if self.fobos_band_tuner else None)
             return self.status()
 
     def group_is_read_only(self, source, lan_monitor=False):
@@ -508,12 +624,25 @@ class Receiver:
             frontend = self.fobos_frontend
             fobos = None
             if self.fobos_presets:
+                rate = frontend[1] if frontend else self.fobos_last_rate
                 fobos = {"centerHz": frontend[0] if frontend else None, "sampleRate": frontend[1] if frontend else None,
-                         "presets": self.fobos_presets,
-                         "selected": self.fobos_preset(frontend[0]) if frontend else None}
+                         "presets": self.fobos_presets_at_rate(rate),
+                         "selected": self.fobos_preset(frontend) if frontend else None}
                 if self.fobos_band_tuner:
-                    fobos["bands"] = {name: mode for name, (_, _, _, mode) in FOBOS_BANDS.items()}
+                    bands = FOBOS_BANDS_BY_RATE.get(rate, FOBOS_BANDS)
+                    fobos["bands"] = {name: mode for name, (_, _, _, mode) in bands.items()}
+                    fobos["bands"][FOBOS_ANY_BAND] = self.modes[0]
+                    fobos["presets"] = fobos["presets"] | {FOBOS_ANY_BAND: None}
                     fobos["connected"] = self.demo or now - self.fobos_last_seen <= FOBOS_STATUS_MAX_AGE
+                    selected = fobos["selected"]
+                    if selected == FOBOS_ANY_BAND and rate in FOBOS_HALF_WINDOWS:
+                        fobos["frequencyEntryLimitsHz"] = self.fobos_entry_limits(frontend)
+                    if selected == FOBOS_NWS_BAND:
+                        fobos["frequencyChoicesHz"] = FOBOS_NWS_FREQUENCIES_HZ
+                    if selected in FOBOS_BAND_STEPS_HZ:
+                        fobos["frequencyStepHz"] = FOBOS_BAND_STEPS_HZ[selected]
+                    if selected in FOBOS_FIXED_MODES:
+                        fobos["fixedMode"] = FOBOS_FIXED_MODES[selected]
             channels = [
                 dict(row, stereo=bool(row["active"] and row["updated"] and
                                       now - self.stereo_seen[index] < STEREO_STATUS_TIMEOUT))
@@ -681,10 +810,25 @@ class Receiver:
             raise RuntimeError("Could not open the native FM gate on this channel.") from None
 
     def tune(self, index, hz, mode):
-        with self.slot_locks[index]:
+        with self.lock_fobos_tuning() if self.fobos_band_tuner else self.slot_locks[index]:
             low, high = self.tuning_limits()
-            if mode not in self.modes or type(hz) is not int or not low <= hz <= high:
+            if mode not in self.modes or type(hz) is not int:
                 raise ValueError("Choose a frequency and mode supported by the current receiver range.")
+            if self.fobos_manual_selected(self.fobos_frontend) and not low <= hz <= high:
+                entry_low, entry_high = self.fobos_entry_limits(self.fobos_frontend)
+                if not entry_low <= hz <= entry_high:
+                    raise ValueError("Choose a frequency supported by the Fobos RF input.")
+                center = max(FOBOS_RF_CENTERS[0], min(hz, FOBOS_RF_CENTERS[1]))
+                self.move_fobos_center(center)
+                self.set_fobos_manual_center(center)
+                low, high = self.tuning_limits()
+                self.standby_fobos_channels(low, high, FOBOS_ANY_BAND)
+            if not low <= hz <= high:
+                raise ValueError("Choose a frequency and mode supported by the current receiver range.")
+            if self.fobos_band_tuner:
+                selected = self.fobos_preset(self.fobos_frontend)
+                if error := fobos_channel_error(selected, hz, mode):
+                    raise ValueError(error)
             with self.lock:
                 row = self.tuners[index]
                 previous = dict(row)
@@ -942,8 +1086,10 @@ class Receiver:
                     if row["active"]:
                         hz, mode = row["hz"], row["mode"]
                         if self.fobos_presets:
-                            low, high = self.tuning_limits()
-                            if not low <= hz <= high:
+                            with self.fobos_lock if self.fobos_band_tuner else nullcontext():
+                                low, high = self.tuning_limits()
+                                selected = self.fobos_preset(self.fobos_frontend) if self.fobos_band_tuner else None
+                            if not low <= hz <= high or fobos_channel_error(selected, hz, mode):
                                 with self.lock:
                                     row.update(active=False, snr=None, updated=None)
                                     row.pop("sidebandOriginal", None)
@@ -1131,11 +1277,27 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def wan_listener_slot(self):
+    def is_wan_request(self):
         proxy = self.server.wan_proxy
-        if self.server.wan_access is not None or (proxy is not None and self.headers.get("Host") in proxy.hosts):
-            return self.server.wan_listener
-        return None
+        return self.server.wan_access is not None or (proxy is not None and self.headers.get("Host") in proxy.hosts)
+
+    def wan_listener_slot(self):
+        return self.server.wan_listener if self.is_wan_request() else None
+
+    @contextmanager
+    def wan_audio_activity(self):
+        if not self.is_wan_request():
+            yield
+            return
+        # All of this console's HTTP listeners share the primary receiver.
+        receiver = self.server.receiver
+        with receiver.lock:
+            receiver.wan_audio_streams += 1
+        try:
+            yield
+        finally:
+            with receiver.lock:
+                receiver.wan_audio_streams -= 1
 
     @contextmanager
     def listener_access(self):
@@ -1178,6 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
             can_edit_monitor = self.can_edit_monitor()
             status = self.receiver.status(can_edit_monitor)
             status["wanListenerLimited"] = self.wan_listener_slot() is not None
+            with self.server.receiver.lock:
+                status["wanUserActive"] = self.server.receiver.wan_audio_streams > 0
             if self.receiver is self.server.receiver and self.server.secondary:
                 status["secondary"] = self.server.secondary.status(can_edit_monitor)
             self.respond(status)
@@ -1392,7 +1556,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
-            with closing(stream.events(receiver.done, still_tuned, self.join_group, rtp_pcm)) as events:
+            activity = self.wan_audio_activity() if kind == "freedv" else nullcontext()
+            with activity, closing(stream.events(receiver.done, still_tuned, self.join_group, rtp_pcm)) as events:
                 try:
                     for event in events:
                         try:
@@ -1423,36 +1588,39 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(4)
         keepalive = PCM_HEADER.pack(0, 0, 0, 0) if stereo else HEADER.pack(0, 0, 0)
         try:
-            self.begin_audio(keepalive, stereo)
-            while not receiver.done.is_set():
-                try:
-                    channel, rate, channels, pcm = client.get(timeout=0.8)
-                except queue.Empty:
-                    self.wfile.write(keepalive)
-                    continue
-                if stereo:
-                    block = PCM_HEADER.pack(channel, rate, len(pcm), channels) + pcm
-                else:
-                    if channels == 2:
-                        pcm = mono_pcm(pcm)
-                    block = HEADER.pack(channel, rate, len(pcm)) + pcm
-                self.wfile.write(block)
+            with self.audio_session(keepalive, stereo):
+                while not receiver.done.is_set():
+                    try:
+                        channel, rate, channels, pcm = client.get(timeout=0.8)
+                    except queue.Empty:
+                        self.wfile.write(keepalive)
+                        continue
+                    if stereo:
+                        block = PCM_HEADER.pack(channel, rate, len(pcm), channels) + pcm
+                    else:
+                        if channels == 2:
+                            pcm = mono_pcm(pcm)
+                        block = HEADER.pack(channel, rate, len(pcm)) + pcm
+                    self.wfile.write(block)
         except OSError:
             pass
         finally:
             with receiver.lock:
                 receiver.clients.discard(client)
 
-    def begin_audio(self, keepalive, stereo=False):
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        if stereo:
-            self.send_header("X-KA9Q-PCM-Format", "2")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(keepalive)
+    @contextmanager
+    def audio_session(self, keepalive, stereo=False):
+        with self.wan_audio_activity():
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            if stereo:
+                self.send_header("X-KA9Q-PCM-Format", "2")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(keepalive)
+            yield
 
     @staticmethod
     def join_group(source, group, interface, timeout):
@@ -1488,7 +1656,7 @@ class Handler(BaseHTTPRequestHandler):
         monitor_count = min(len(channels), SLOTS) if monitor else 0
         client = queue.Queue(maxsize=96) if monitor else None
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as source, ExitStack() as stack:
                 interface = group.get("interface", "127.0.0.1")
                 try:
                     self.join_group(source, group, interface, 0.04 if monitor else 0.8)
@@ -1504,7 +1672,7 @@ class Handler(BaseHTTPRequestHandler):
                 mapping = {channel["ssrc"]: i + 1 for i, channel in enumerate(channels)}
                 self.close_connection = True
                 self.connection.settimeout(4)
-                self.begin_audio(keepalive)
+                stack.enter_context(self.audio_session(keepalive))
                 last_write = time.monotonic()
                 while not receiver.done.is_set():
                     if monitor and self.write_monitor_audio(receiver, client, monitor_count, header, 0 if joined else 0.25):
